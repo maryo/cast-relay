@@ -18,6 +18,8 @@ ureq = "2"
 [target.'cfg(windows)'.dependencies]
 # the window: WinUI 3 (the Windows App Runtime installed), as Episodist's
 windows-reactor = "0.101"
+# the system's dialog to pick a file (ffmpeg.exe)
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 
 [profile.release]
 strip = true

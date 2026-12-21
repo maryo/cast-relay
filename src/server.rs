@@ -46,6 +46,12 @@ impl StreamServer {
         let it = item.clone();
         thread::spawn(move || {
             for req in server.incoming_requests() {
+                // only the local network (as dms's default allowed networks)
+                if !req.remote_addr().is_some_and(|a| local(a.ip())) {
+                    crate::info!("refused {} (not on the local network)", req.remote_addr().map(|a| a.to_string()).unwrap_or_default());
+                    let _ = req.respond(Response::empty(403));
+                    continue;
+                }
                 if req.url().starts_with("/dial") {
                     if let Some(d) = dial.clone() {
                         thread::spawn(move || d.handle(req));
@@ -173,6 +179,24 @@ fn item_count(req: &tiny_http::Request) -> u64 {
     req.url().trim_start_matches("/stream/").split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
+/// An address on a local network: private, shared (CGNAT), link-local or
+/// loopback, IPv4 or IPv6 (as dms's default allowed networks).
+pub fn local(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_private() || v.is_link_local() || v.is_loopback() || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        std::net::IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return local(v4.into());
+            }
+            let s = v.segments()[0];
+            v.is_loopback() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
     let remote = req.remote_addr().map(|a| a.to_string()).unwrap_or_default();
     let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
@@ -264,4 +288,17 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         began.elapsed().as_secs_f64(),
         result.err().map(|e| format!(" ({e})")).unwrap_or_default()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_addresses() {
+        for a in ["192.168.1.13", "10.1.2.3", "172.20.0.1", "100.64.0.9", "169.254.1.1", "127.0.0.1", "::1", "fe80::1", "fd00::5", "::ffff:192.168.1.5"] {
+            assert!(super::local(a.parse().unwrap()), "{a}");
+        }
+        for a in ["8.8.8.8", "100.128.0.1", "2a00:1450::1", "::ffff:1.1.1.1"] {
+            assert!(!super::local(a.parse().unwrap()), "{a}");
+        }
+    }
 }

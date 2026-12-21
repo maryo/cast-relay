@@ -195,6 +195,9 @@ pub fn serve_ssdp(local: Ipv4Addr, port: u16, uuid: String) -> anyhow::Result<()
                 announced = Instant::now();
             }
             let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
+            if !crate::server::local(from.ip()) {
+                continue;
+            }
             let msg = String::from_utf8_lossy(&buf[..n]);
             let Some(st) = search_target(&msg) else { continue };
             let sts: Vec<String> = if st == "ssdp:all" {

@@ -253,6 +253,8 @@ mod windows_impl {
                 "action=allow",
                 &format!("program={}", exe.display()),
                 "profile=private,public",
+                // only from the network the computer is on, even a public one
+                "remoteip=localsubnet",
                 "enable=yes",
             ],
         )?;

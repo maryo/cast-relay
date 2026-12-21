@@ -189,6 +189,90 @@ enum Which {
     Subtitles,
 }
 
+/// What a check of ffmpeg found: its version and where it is, or why not.
+#[derive(Clone)]
+enum FfmpegCheck {
+    Checking,
+    Found(String),
+    Missing(String),
+}
+
+/// Runs ffmpeg -version: its first line and its path.
+fn check_ffmpeg(program: &str) -> FfmpegCheck {
+    use std::os::windows::process::CommandExt;
+    let program = if program.trim().is_empty() { "ffmpeg" } else { program.trim() };
+    let out = std::process::Command::new(program).arg("-version").creation_flags(0x0800_0000).output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let first = text.lines().next().unwrap_or("ffmpeg");
+            // "ffmpeg version 7.1.1-full_build-www.gyan.dev Copyright …" or a
+            // nightly "N-118023-g6b2a…": the version, a builder's suffix off
+            let version = first.split_whitespace().nth(2).unwrap_or("").trim_end_matches("-www.gyan.dev").trim_end_matches("-full_build").trim_end_matches("-essentials_build");
+            let path = std::process::Command::new("where.exe")
+                .arg(program)
+                .creation_flags(0x0800_0000)
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|l| l.trim().to_string()))
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| program.to_string());
+            FfmpegCheck::Found(format!("ffmpeg {version} ({path})"))
+        }
+        Ok(_) => FfmpegCheck::Missing(tr("ffmpeg skončil s chybou", "ffmpeg failed").to_string()),
+        Err(_) => FfmpegCheck::Missing(tr("Nenalezen", "Not found").to_string()),
+    }
+}
+
+/// This thread's visible window: ours (a dialog's owner).
+fn own_window() -> windows::Win32::Foundation::HWND {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible};
+    unsafe extern "system" fn first_visible(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            unsafe { *(found.0 as *mut HWND) = hwnd };
+            return false.into();
+        }
+        true.into()
+    }
+    let mut owner = HWND::default();
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(first_visible), LPARAM(&mut owner as *mut HWND as isize));
+    }
+    owner
+}
+
+/// The system's dialog to pick ffmpeg.exe; None when cancelled.
+fn pick_program(title: &str, start: Option<&std::path::Path>) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
+    use windows::core::{HSTRING, PCWSTR};
+    let owner = own_window();
+    let run = || -> windows::core::Result<Option<PathBuf>> {
+        unsafe {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+            let (name, spec) = (HSTRING::from(tr("Programy", "Programs")), HSTRING::from("*.exe"));
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }])?;
+            if let Some(dir) = start {
+                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(dir.as_os_str()), None) {
+                    let _ = dialog.SetFolder(&item);
+                }
+            }
+            if dialog.Show(Some(owner)).is_err() {
+                return Ok(None);
+            }
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = PathBuf::from(name.to_string().unwrap_or_default());
+            CoTaskMemFree(Some(name.0 as *const _));
+            Ok(Some(path))
+        }
+    };
+    run().ok().flatten()
+}
+
 /// The log's last lines shown.
 const LOG_LINES: usize = 400;
 
@@ -220,6 +304,9 @@ enum Msg {
     BurnIn(bool),
     Port(String),
     Ffmpeg(String),
+    FfmpegBrowse,
+    FfmpegCheckNow(u32),
+    FfmpegChecked(u32, FfmpegCheck),
     LogLevel(Option<usize>),
     Save,
     Saved(Result<(), String>),
@@ -245,6 +332,12 @@ struct MainWindow {
     port: String,
     devices: Vec<Device>,
     search_task: Option<ComponentTask>,
+    /// ffmpeg's check: the field's edit it is for (checked a moment after
+    /// typing stops), what it found.
+    ffmpeg_edit: u32,
+    ffmpeg_check: FfmpegCheck,
+    ffmpeg_timer: Option<ComponentTimer>,
+    ffmpeg_task: Option<ComponentTask>,
 }
 
 /// The languages offered that aren't in the list, to add.
@@ -370,6 +463,10 @@ impl Component for MainWindow {
             port: String::new(),
             devices: Vec::new(),
             search_task: None,
+            ffmpeg_edit: 0,
+            ffmpeg_check: FfmpegCheck::Checking,
+            ffmpeg_timer: None,
+            ffmpeg_task: None,
         };
         // the service's state first: it says which settings to edit
         let state = service::state().ok();
@@ -377,6 +474,7 @@ impl Component for MainWindow {
         me.load(config_path(input, state));
         me.poll_now(context);
         me.search(context);
+        me.update(Msg::FfmpegCheckNow(0), context);
         me
     }
 
@@ -469,7 +567,31 @@ impl Component for MainWindow {
             }
             Msg::BurnIn(v) => self.config.burn_in_subtitles = v,
             Msg::Port(p) => self.port = p,
-            Msg::Ffmpeg(f) => self.config.ffmpeg = f,
+            Msg::Ffmpeg(f) => {
+                if f != self.config.ffmpeg {
+                    self.config.ffmpeg = f;
+                    self.ffmpeg_edit += 1;
+                    self.ffmpeg_check = FfmpegCheck::Checking;
+                    self.ffmpeg_timer = Some(context.set_timeout(Duration::from_millis(700), Msg::FfmpegCheckNow(self.ffmpeg_edit)));
+                }
+            }
+            Msg::FfmpegBrowse => {
+                let current = PathBuf::from(self.config.ffmpeg.trim());
+                let start = current.parent().filter(|p| p.is_dir()).map(|p| p.to_path_buf());
+                if let Some(p) = pick_program(tr("Vyberte ffmpeg.exe", "Pick ffmpeg.exe"), start.as_deref()) {
+                    self.update(Msg::Ffmpeg(p.display().to_string()), context);
+                }
+            }
+            Msg::FfmpegCheckNow(edit) if edit == self.ffmpeg_edit => {
+                let program = self.config.ffmpeg.clone();
+                self.ffmpeg_task = Some(context.spawn_background(move |_| Msg::FfmpegChecked(edit, check_ffmpeg(&program))));
+            }
+            Msg::FfmpegCheckNow(_) => {}
+            Msg::FfmpegChecked(edit, check) => {
+                if edit == self.ffmpeg_edit {
+                    self.ffmpeg_check = check;
+                }
+            }
             Msg::LogLevel(i) => {
                 if let Some(l) = i.and_then(|i| crate::log::LEVELS.get(i)) {
                     self.config.log_level = l.to_string();
@@ -559,19 +681,22 @@ impl MainWindow {
             ),
             (None, Some(State::Running)) => (
                 "\u{E73E}",
-                tr("Služba běží: na zařízení jde posílat videa z YouTube.", "The service is running: videos can be sent from YouTube to the device."),
+                tr(
+                    "Cast Relay běží na pozadí a přehrává na zařízení videa, která na něj pošlete.",
+                    "Cast Relay runs in the background and plays the videos sent to it on the device.",
+                ),
             ),
             (None, Some(State::Stopped)) => (
                 "\u{E769}",
-                tr("Služba je zastavená: videa na zařízení posílat nejde.", "The service is stopped: videos can't be sent to the device."),
+                tr("Cast Relay je zastavený: videa, která na něj pošlete, se nepřehrají.", "Cast Relay is stopped: videos sent to it don't play."),
             ),
-            (None, Some(State::Starting)) => ("", tr("Služba se spouští…", "The service is starting…")),
-            (None, Some(State::Stopping)) => ("", tr("Služba se zastavuje…", "The service is stopping…")),
+            (None, Some(State::Starting)) => ("", tr("Cast Relay se spouští…", "Cast Relay is starting…")),
+            (None, Some(State::Stopping)) => ("", tr("Cast Relay se zastavuje…", "Cast Relay is stopping…")),
             (None, Some(State::NotInstalled)) => (
                 "\u{E946}",
                 tr(
-                    "Služba není nainstalovaná: Cast Relay neběží na pozadí a videa na zařízení posílat nejde.",
-                    "The service is not installed: Cast Relay doesn't run in the background and videos can't be sent to the device.",
+                    "Cast Relay neběží na pozadí: aby šlo na zařízení posílat videa, nainstalujte ho jako službu.",
+                    "Cast Relay doesn't run in the background: to send videos to the device, install it as a service.",
                 ),
             ),
             (None, None) => ("\u{E783}", tr("Stav služby se nepodařilo zjistit.", "The service's state is unknown.")),
@@ -607,8 +732,8 @@ impl MainWindow {
             )
             .tip(wrap(
                 tr(
-                    "Služba Windows „Cast Relay“ běží na pozadí od startu počítače, i když toto okno nikdo neotevře. Instalace si řekne o práva správce, přidá výjimku do firewallu a nastavení odtud převezme.",
-                    "The Windows service “Cast Relay” runs in the background from the computer's start, with this window closed. Installing asks for administrator rights, adds the firewall's rule and takes over these settings.",
+                    "Jako služba Windows běží Cast Relay na pozadí od startu počítače, i když toto okno nikdo neotevře. Instalace si řekne o práva správce, ve firewallu povolí jen místní síť a nastavení odtud převezme.",
+                    "As a Windows service Cast Relay runs in the background from the computer's start, with this window closed. Installing asks for administrator rights, lets in only the local network in the firewall and takes over these settings.",
                 ),
                 60,
             ))
@@ -674,16 +799,19 @@ impl MainWindow {
             .iter()
             .map(|h| {
                 let name = match h {
-                    720 => " HD",
-                    1080 => " Full HD",
-                    1440 => " QHD",
-                    _ => " 4K",
+                    720 => "HD",
+                    1080 => "Full HD",
+                    1440 => "QHD",
+                    _ => "4K",
                 };
-                format!("{h}p{name} ({} × {h})", h * 16 / 9)
+                format!("{name} ({} × {h})", h * 16 / 9)
             })
             .collect();
         let max_sel = HEIGHTS.iter().position(|x| *x == self.config.max_height);
-        let src_items: Vec<String> = HEIGHTS.iter().map(|h| if *h == 2160 { "2160p (4K)".to_string() } else { format!("{h}p") }).collect();
+        let src_items: Vec<String> = HEIGHTS
+            .iter()
+            .map(|h| format!("{} {h}p{}", tr("Nejvýš", "At most"), if *h == 2160 { " (4K)" } else { "" }))
+            .collect();
         let src_sel = HEIGHTS.iter().position(|x| *x == self.config.source_height);
         let searching = self.search_task.is_some();
         let rows: Vec<View> = vec![
@@ -741,7 +869,7 @@ impl MainWindow {
                     "The device screen's resolution. The video is scaled down to fit it, its aspect kept: a wide film by its width, an upright video by its height. A smaller video isn't enlarged.",
                 ), 50))
                 .into(),
-            heading(tr("Stahovat nejvýš", "Download at most"), 3),
+            heading(tr("Kvalita z YouTube", "YouTube quality"), 3),
             ComboBox::new()
                 .grid_row(3)
                 .grid_column(1)
@@ -750,8 +878,8 @@ impl MainWindow {
                 .on_selection_changed(context.callback(Msg::SourceHeight))
                 .tip(wrap(
                     tr(
-                        "Nejvyšší kvalita, která se z YouTube stáhne, jak ji YouTube označuje (podle kratší strany, takže i svislé video 1080 × 1920 je 1080p). Vyšší než rozlišení zařízení se zmenší a má víc detailů, protože YouTube ji kóduje lépe.",
-                        "The highest quality downloaded from YouTube, as YouTube names it (by the shorter side, so an upright 1080 × 1920 video is 1080p too). Above the device's resolution it is scaled down, with more detail, as YouTube codes it better.",
+                        "Nejvyšší kvalita, ve které se video z YouTube stáhne, jak ji ukazuje přehrávač YouTube. Vyšší než rozlišení zařízení se zmenší a má víc detailů, protože ji YouTube kóduje lépe. Nižší stáhne méně dat.",
+                        "The highest quality the video is downloaded from YouTube in, as YouTube's player shows it. Above the device's resolution it is scaled down, with more detail, as YouTube codes it better. Lower downloads less.",
                     ),
                     50,
                 ))
@@ -865,24 +993,52 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading("ffmpeg", 11),
-            TextBox::new()
+            heading(tr("Převod videa", "Video conversion"), 11),
+            Grid::new()
                 .grid_row(11)
                 .grid_column(1)
-                .text(self.config.ffmpeg.as_str())
-                .placeholder_text("ffmpeg")
-                .on_text_changed(context.callback(|t: Rc<str>| Msg::Ffmpeg(t.to_string())))
-                .tip(wrap(
-                    tr(
-                        "Program ffmpeg, který video převádí: cesta k ffmpeg.exe, nebo jen ffmpeg, když je v systémové cestě (PATH).",
-                        "The ffmpeg that converts the video: the path to ffmpeg.exe, or just ffmpeg when it is on the system's PATH.",
-                    ),
-                    50,
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    TextBox::new()
+                        .text(self.config.ffmpeg.as_str())
+                        .placeholder_text("ffmpeg")
+                        .on_text_changed(context.callback(|t: Rc<str>| Msg::Ffmpeg(t.to_string())))
+                        .tip(wrap(
+                            tr(
+                                "Cast Relay převádí video z YouTube programem ffmpeg do formátu, který zařízení přehraje. Bez něj se video nepřehraje. Stačí „ffmpeg“, když je ve Windows nastavený v systémové cestě (PATH); jinak vyberte ffmpeg.exe tlačítkem Procházet. Stáhnout ho jde z ffmpeg.org.",
+                                "Cast Relay converts the video from YouTube with ffmpeg into a format the device plays. Without it nothing plays. “ffmpeg” is enough when it is on Windows' system PATH; else pick ffmpeg.exe by Browse. It can be downloaded from ffmpeg.org.",
+                            ),
+                            50,
+                        )),
+                    Button::new().grid_column(1).content(tr("Procházet…", "Browse…")).on_click(context.callback(|()| Msg::FfmpegBrowse)),
                 ))
                 .into(),
-            heading(tr("Log", "Log"), 12),
+            {
+                let (glyph, text, color): (&str, String, Brush) = match &self.ffmpeg_check {
+                    FfmpegCheck::Checking => ("\u{E895}", tr("Kontroluji…", "Checking…").to_string(), ThemeBrush::AccentText.into()),
+                    FfmpegCheck::Found(t) => ("\u{E73E}", t.clone(), Color::rgb(0x2E, 0x9E, 0x44).into()),
+                    FfmpegCheck::Missing(why) => (
+                        "\u{E783}",
+                        format!("{why}: {}", tr("bez ffmpeg se video nepřehraje", "nothing plays without ffmpeg")),
+                        ThemeBrush::SystemCritical.into(),
+                    ),
+                };
+                StackPanel::new()
+                    .grid_row(12)
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .margin(Thickness::new(2.0, -4.0, 0.0, 0.0))
+                    .children((
+                        FontIcon::new().glyph(glyph).font_size(12.0).foreground(color).vertical_alignment(VerticalAlignment::Center),
+                        TextBlock::new().text(text).font_size(12.0).opacity(0.8).text_trimming(TextTrimming::CharacterEllipsis),
+                    ))
+                    .into()
+            },
+            heading(tr("Log", "Log"), 13),
             ComboBox::new()
-                .grid_row(12)
+                .grid_row(13)
                 .grid_column(1)
                 .items_source(vec![
                     tr("Jen chyby", "Errors only").to_string(),
@@ -905,7 +1061,7 @@ impl MainWindow {
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, 16.0, 0.0))
                     .columns([GridLength::Pixel(150.0), GridLength::STAR])
-                    .rows(vec![GridLength::Auto; 13])
+                    .rows(vec![GridLength::Auto; 14])
                     .column_spacing(12.0)
                     .row_spacing(10.0)
                     .children(rows),

@@ -211,7 +211,7 @@ fn check_ffmpeg(program: &str) -> FfmpegCheck {
                 .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|l| l.trim().to_string()))
                 .filter(|p| !p.is_empty()))
                 .unwrap_or_else(|| program.to_string());
-            FfmpegCheck::Found(format!("ffmpeg {version} ({path})"))
+            FfmpegCheck::Found(format!("FFmpeg {version} ({path})"))
         }
         Ok(_) => FfmpegCheck::Missing(tr("ffmpeg skončil s chybou", "ffmpeg failed").to_string()),
         Err(_) => FfmpegCheck::Missing(tr("Nenalezen", "Not found").to_string()),
@@ -864,7 +864,7 @@ impl Component for MainWindow {
                 self.ffmpeg_download = None;
                 self.ffmpeg_tick = None;
                 if let Err(e) = r {
-                    self.error = Some(format!("{} {e}", tr("ffmpeg se nepodařilo stáhnout:", "ffmpeg couldn't be downloaded:")));
+                    self.error = Some(format!("{} {e}", tr("FFmpeg se nepodařilo stáhnout:", "FFmpeg couldn't be downloaded:")));
                 }
                 self.ffmpeg_edit += 1;
                 self.update(Msg::FfmpegCheckNow(self.ffmpeg_edit), context);
@@ -1317,13 +1317,13 @@ impl MainWindow {
         let text = match downloading {
             Some((done, total)) if total > 0 => format!(
                 "{} {} % ({} / {} MB)",
-                tr("Stahuji ffmpeg…", "Downloading ffmpeg…"),
+                tr("Stahuji FFmpeg…", "Downloading FFmpeg…"),
                 done * 100 / total,
                 done / 1_000_000,
                 total / 1_000_000
             ),
-            Some((done, _)) => format!("{} {} MB", tr("Stahuji ffmpeg…", "Downloading ffmpeg…"), done / 1_000_000),
-            None => tr("Chybí ffmpeg: bez něj se video nepřehraje.", "ffmpeg is missing: nothing plays without it.").to_string(),
+            Some((done, _)) => format!("{} {} MB", tr("Stahuji FFmpeg…", "Downloading FFmpeg…"), done / 1_000_000),
+            None => tr("Chybí FFmpeg: bez něj se video nepřehraje.", "FFmpeg is missing: nothing plays without it.").to_string(),
         };
         let mut cells: Vec<View> = vec![
             Border::new().vertical_alignment(VerticalAlignment::Center).content(icon).into(),
@@ -1357,8 +1357,8 @@ impl MainWindow {
                             .on_click(context.callback(|()| Msg::FfmpegDownload))
                             .tip(wrap(
                                 tr(
-                                    "Stáhne ffmpeg (sestavení BtbN pro Windows, odkazované z ffmpeg.org, asi 93 MB) do složky ffmpeg vedle Cast Relay.",
-                                    "Downloads ffmpeg (BtbN's Windows build, linked from ffmpeg.org, about 93 MB) into the ffmpeg folder beside Cast Relay.",
+                                    "Stáhne FFmpeg (sestavení BtbN pro Windows, odkazované z ffmpeg.org, asi 93 MB) do složky FFmpeg vedle Cast Relay.",
+                                    "Downloads FFmpeg (BtbN's Windows build, linked from ffmpeg.org, about 93 MB) into the FFmpeg folder beside Cast Relay.",
                                 ),
                                 50,
                             )),
@@ -1809,7 +1809,7 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Cesta k ffmpeg", "ffmpeg path"), 1),
+            heading(tr("Cesta k FFmpeg", "FFmpeg path"), 1),
             Grid::new()
                 .grid_row(1)
                 .grid_column(1)
@@ -1819,12 +1819,12 @@ impl MainWindow {
                     TextBox::new()
                         // the default shown empty: its hint says what it does
                         .text(if self.config.ffmpeg.trim() == "ffmpeg" { "" } else { self.config.ffmpeg.as_str() })
-                        .placeholder_text(tr("Automaticky (vedle programu nebo v PATH)", "Automatic (beside the program or on the PATH)"))
+                        .placeholder_text(tr("Automaticky (složka FFmpeg u Cast Relay, jinak systémová cesta)", "Automatic (the FFmpeg folder by Cast Relay, else the system path)"))
                         .on_text_changed(context.callback(|t: Rc<str>| Msg::Ffmpeg(t.to_string())))
                         .tip(wrap(
                             tr(
-                                "Cast Relay převádí video z YouTube programem ffmpeg do formátu, který zařízení přehraje. Bez něj se video nepřehraje. Stačí „ffmpeg“, když je ve Windows nastavený v systémové cestě (PATH); jinak vyberte ffmpeg.exe tlačítkem Procházet. Stáhnout ho jde z ffmpeg.org.",
-                                "Cast Relay converts the video from YouTube with ffmpeg into a format the device plays. Without it nothing plays. “ffmpeg” is enough when it is on Windows' system PATH; else pick ffmpeg.exe by Browse. It can be downloaded from ffmpeg.org.",
+                                "Cast Relay převádí video z YouTube programem FFmpeg do formátu, který zařízení přehraje. Bez něj se video nepřehraje. Prázdné: najde se sám (složka FFmpeg u Cast Relay, kam ho uloží tlačítko Stáhnout, jinak systémová cesta); jinak vyberte ffmpeg.exe tlačítkem Procházet. Stáhnout ho jde z ffmpeg.org.",
+                                "Cast Relay converts the video from YouTube with FFmpeg into a format the device plays. Without it nothing plays. Empty: it is found (the FFmpeg folder by Cast Relay, where Download puts it, else the system path); else pick ffmpeg.exe by Browse. It can be downloaded from ffmpeg.org.",
                             ),
                             50,
                         )),
@@ -1837,7 +1837,7 @@ impl MainWindow {
                     FfmpegCheck::Found(t) => ("\u{E8FB}", t.clone(), Color::rgb(0x2E, 0x9E, 0x44).into()),
                     FfmpegCheck::Missing(why) => (
                         "\u{E783}",
-                        format!("{why}: {}", tr("bez ffmpeg se video nepřehraje", "nothing plays without ffmpeg")),
+                        format!("{why}: {}", tr("bez FFmpeg se video nepřehraje", "nothing plays without FFmpeg")),
                         ThemeBrush::SystemCritical.into(),
                     ),
                 };
@@ -1849,7 +1849,7 @@ impl MainWindow {
                 if self.ffmpeg_on_path {
                     line.push(
                         HyperlinkButton::new()
-                            .content(TextBlock::new().text(tr("Použít ffmpeg ze systémové cesty", "Use ffmpeg from the system's PATH")).font_size(12.0))
+                            .content(TextBlock::new().text(tr("Použít FFmpeg ze systémové cesty", "Use FFmpeg from the system's PATH")).font_size(12.0))
                             .on_click(context.callback(|()| Msg::Ffmpeg("ffmpeg".into())))
                             .into(),
                     );

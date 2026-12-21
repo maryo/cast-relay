@@ -8,16 +8,16 @@ use std::path::PathBuf;
 
 const EXE: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
 
-/// Where a downloaded ffmpeg goes: in ffmpeg beside this program (its
-/// DLLs with it).
+/// Where a downloaded ffmpeg goes: in FFmpeg beside this program (its
+/// DLLs with it; the project's name as it writes it).
 pub fn beside() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("ffmpeg").join(EXE))
+    Some(std::env::current_exe().ok()?.parent()?.join("FFmpeg").join(EXE))
 }
 
 /// ffmpeg beside this program: in its folder, else put there by hand.
 fn found_beside() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    [dir.join("ffmpeg").join(EXE), dir.join(EXE)].into_iter().find(|p| p.is_file())
+    [dir.join("FFmpeg").join(EXE), dir.join(EXE)].into_iter().find(|p| p.is_file())
 }
 
 /// The ffmpeg to run for the one set.

@@ -56,7 +56,7 @@ pub struct Config {
     /// amplifier as it is), or "aac" (devices without AC-3).
     pub audio_codec: String,
     /// What converts the picture: "cpu", or a graphics card by its name
-    /// (see gpu: NVIDIA's, AMD's for HEVC, Intel's untried); the processor
+    /// (see gpu: NVIDIA's, AMD's, Intel's untried); the processor
     /// when it doesn't convert.
     pub video_encoder: String,
     /// The stream's rate at most, Mbit/s (a weak Wi-Fi); 0: as the video

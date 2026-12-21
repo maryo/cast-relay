@@ -57,11 +57,7 @@ pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
     let gpu = match c.video_encoder.as_str() {
         "" | "cpu" => None,
         id => match crate::gpu::find(&crate::tools::ffmpeg(&c.ffmpeg), id) {
-            Some(card) if card.converts(hevc) => Some(card),
-            Some(card) => {
-                crate::info!("{} converts HEVC alone: the processor converts", card.name);
-                None
-            }
+            Some(card) => Some(card),
             None => {
                 crate::info!("graphics card {id} doesn't convert (not found, or failing): the processor converts");
                 None

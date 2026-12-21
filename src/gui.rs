@@ -1519,16 +1519,15 @@ impl MainWindow {
     }
 
     /// What may convert the picture: (config's video_encoder, the name
-    /// shown): the processor, the cards that convert (AMD's for HEVC alone,
-    /// Intel's untried), the one set when it isn't (or isn't known yet).
+    /// shown): the processor, the cards that convert (Intel's untried), the
+    /// one set when it isn't (or isn't known yet).
     fn encoder_choices(&self) -> Vec<(String, String)> {
         use crate::gpu::Vendor;
         let mut v = vec![("cpu".to_string(), tr("Procesor", "Processor").to_string())];
         for c in self.cards.iter().flatten() {
             let note = match c.vendor {
-                Vendor::Amd => tr(" (jen HEVC)", " (HEVC alone)"),
                 Vendor::Intel => tr(" (nevyzkoušeno)", " (untried)"),
-                Vendor::Nvidia => "",
+                Vendor::Nvidia | Vendor::Amd => "",
             };
             v.push((c.id.clone(), format!("{}{note}", c.id)));
         }
@@ -2177,8 +2176,8 @@ impl MainWindow {
                     .on_selection_changed(context.callback(Msg::VideoEncoder))
                     .tip(wrap(
                         tr(
-                            "Co převádí obraz. Grafická karta převádí několikrát rychleji než procesor a ulehčí mu, hlavně u HEVC. Nabízejí se karty, na kterých převod funguje: NVIDIA, AMD jen pro HEVC, Intel nevyzkoušený. Když karta převádět nemůže, převádí procesor.",
-                            "What converts the picture. A graphics card converts several times as fast as the processor and spares it, HEVC above all. Offered are the cards converting works on: NVIDIA, AMD for HEVC alone, Intel untried. When the card cannot convert, the processor does.",
+                            "Co převádí obraz. Grafická karta převádí několikrát rychleji než procesor a ulehčí mu, hlavně u HEVC. Nabízejí se karty, na kterých převod funguje: NVIDIA, AMD, Intel (nevyzkoušený). Když karta převádět nemůže, převádí procesor.",
+                            "What converts the picture. A graphics card converts several times as fast as the processor and spares it, HEVC above all. Offered are the cards converting works on: NVIDIA, AMD, Intel (untried). When the card cannot convert, the processor does.",
                         ),
                         50,
                     ))

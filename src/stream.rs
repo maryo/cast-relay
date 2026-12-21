@@ -557,8 +557,7 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
 /// forced-idr). Measured on a Full HD film against x264 CRF 18 (5.9
 /// Mbit/s, SSIM 0.9945): NVIDIA's H.264 at CQ 21 4.5 Mbit/s, 0.9949, 2.5
 /// times as fast; x265 CRF 20 2.6 Mbit/s, 0.9934; NVIDIA's HEVC at CQ 25
-/// 2.4 Mbit/s, 0.9932, 7 times as fast as x265. (AMD's encoders made key
-/// frames elsewhere than forced, which Matroska's clusters can't take.)
+/// 2.4 Mbit/s, 0.9932, 7 times as fast as x265. (AMD's: see gpu.)
 fn video_codec_args(c: &Codecs, level: &str, rate: &str) -> Vec<String> {
     let profile = if c.hevc { "main" } else { "high" };
     let mut a: Vec<String> = match &c.gpu {

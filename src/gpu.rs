@@ -1,14 +1,15 @@
 //! Graphics cards that convert the picture (see config: video_encoder):
-//! NVIDIA's (NVENC: H.264 and HEVC; listed by ffmpeg, picked by number),
-//! AMD's (AMF: HEVC alone, its H.264 doesn't keep to the rate's limit,
-//! which Matroska's slots need) and Intel's (Quick Sync, from its
-//! documentation: untried), these two picked by their DirectX adapter. A
-//! card is offered when a moment of a test picture converts on it.
+//! NVIDIA's (NVENC; listed by ffmpeg, picked by number), AMD's (AMF) and
+//! Intel's (Quick Sync, from its documentation: untried), these two picked
+//! by their DirectX adapter; H.264 and HEVC on each. A card is offered when
+//! a moment of a test picture converts on it.
 //!
 //! Measured on a Full HD film (see stream::video_codec_args): NVIDIA's
 //! as good as the processor's at less rate, 2.5 (H.264) and 7 (HEVC) times
-//! as fast; AMD's HEVC as good, 13 times as fast as real time, its worst 2
-//! seconds under the limit.
+//! as fast. AMD's (a Radeon in a Ryzen) keeps the limit, which Matroska's
+//! slots need, only with -enforce_hrd (without, its H.264's worst 2 s were
+//! 9.3 Mbit/s of 5): then H.264 4.2 of 5, SSIM 0.9941, 6.8 times as fast as
+//! real time; HEVC 2.45 of 3, 0.9935, 13 times.
 
 use std::path::{Path, PathBuf};
 
@@ -33,11 +34,6 @@ pub struct Card {
 }
 
 impl Card {
-    /// Whether it converts to the codec (AMD's: HEVC alone).
-    pub fn converts(&self, hevc: bool) -> bool {
-        hevc || self.vendor != Vendor::Amd
-    }
-
     /// ffmpeg's arguments before its inputs: the device on the card (AMD's
     /// and Intel's from its DirectX adapter).
     pub fn device_args(&self) -> Vec<String> {
@@ -73,7 +69,8 @@ impl Card {
                 "-forced-idr".into(),
                 "1".into(),
             ],
-            // its peak mode: the rate aimed at two thirds of the limit
+            // its peak mode, the limit enforced (else overshot): the rate
+            // aimed at two thirds of it
             Vendor::Amd => vec![
                 "-c:v".into(),
                 format!("{codec}_amf"),
@@ -83,6 +80,8 @@ impl Card {
                 "vbr_peak".into(),
                 "-b:v".into(),
                 (rate * 2 / 3).to_string(),
+                "-enforce_hrd".into(),
+                "1".into(),
                 "-forced_idr".into(),
                 "1".into(),
             ],
@@ -249,9 +248,9 @@ mod tests {
     }
 
     #[test]
-    fn amd_hevc_alone() {
+    fn amd() {
         let amd = Card { vendor: Vendor::Amd, name: "AMD Radeon(TM) Graphics".into(), id: String::new(), index: 1 };
-        assert!(amd.converts(true) && !amd.converts(false));
+        assert!(amd.codec_args(false, 5_000_000).join(" ").contains("-enforce_hrd 1"));
         assert_eq!(amd.device_args().join(" "), "-init_hw_device d3d11va=dx:1 -init_hw_device amf=gpu@dx");
         assert!(amd.codec_args(true, 3_000_000).join(" ").contains("-c:v hevc_amf -usage lowlatency_high_quality -rc vbr_peak -b:v 2000000"));
     }

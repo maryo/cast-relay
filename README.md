@@ -103,7 +103,7 @@ their router), say at home.
 | Port | The port the TV and the phones reach Cast Relay on. |
 | FFmpeg path | Empty: the one in the `FFmpeg` folder, else the one on the PATH. `ffmpeg`: the PATH's alone. |
 | Log level | Errors only, normal, or detailed. |
-| Picture converted by | The processor, or a graphics card: NVIDIA's (H.264 and HEVC, several times as fast), AMD's (HEVC alone), Intel's (untried). Offered are the cards converting works on. |
+| Picture converted by | The processor, or a graphics card: NVIDIA's or AMD's (several times as fast), Intel's (untried). Offered are the cards converting works on. |
 | Data rate to the device | Automatic (as the video needs: Full HD about 6–10 Mbit/s in H.264, less in HEVC), or a limit for a weak Wi-Fi. |
 | Networks served | All networks, or the chosen ones alone. |
 

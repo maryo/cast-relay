@@ -1792,7 +1792,9 @@ impl MainWindow {
 
     fn save_bar(&self, context: &ViewContext<Self>) -> View {
         let restart = self.state == Some(State::Running) && self.path == service::config_path();
+        // its right edge as the settings' and the strips' buttons'
         Grid::new()
+            .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0))
             .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
             .column_spacing(8.0)
             .children((

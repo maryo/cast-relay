@@ -431,7 +431,13 @@ impl MainWindow {
     }
 
     fn check_firewall(&mut self, context: &ComponentContext<Self>) {
-        self.firewall_task = Some(context.spawn_background(|_| Msg::FirewallState(service::firewall().map_err(|e| format!("{e:#}")))));
+        self.firewall_task = Some(context.spawn_background(|_| {
+            // for testing the look: CAST_RELAY_FIREWALL=blocked
+            if std::env::var("CAST_RELAY_FIREWALL").as_deref() == Ok("blocked") {
+                return Msg::FirewallState(Ok(service::Firewall { current: service::PUBLIC, enabled: 7, allowed: service::PRIVATE, blocked: 0 }));
+            }
+            Msg::FirewallState(service::firewall().map_err(|e| format!("{e:#}")))
+        }));
     }
 
     fn set_firewall(&mut self, profiles: u8, context: &ComponentContext<Self>) {
@@ -1457,13 +1463,13 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Cast Relay je vidět", "Cast Relay is seen"), 14),
+            heading(tr("Dostupnost v sítích", "Networks served"), 14),
             ComboBox::new()
                 .grid_row(14)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .items_source(vec![tr("Ve všech sítích", "On all networks").to_string(), tr("Jen ve vybraných sítích", "Only on the networks chosen").to_string()])
+                .items_source(vec![tr("Všechny sítě", "All networks").to_string(), tr("Jen vybrané sítě", "Only those chosen").to_string()])
                 .selected_index(Some(usize::from(self.config.allowed_networks.is_some())))
                 .on_selection_changed(context.callback(Msg::NetworkMode))
                 .tip(wrap(

@@ -1,5 +1,6 @@
 //! castrelay: plays casts on a DLNA TV.
 
+mod cache;
 mod didl;
 mod renderer;
 mod server;
@@ -118,8 +119,16 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
         choice.audio.as_ref().map(|a| format!(", audio {} ({})", a.format_id, a.acodec)).unwrap_or_default(),
         choice.duration
     );
-    let item = stream::Item::new(choice);
+    let mut item = stream::Item::new(choice);
     eprintln!("stream at {:.1} Mbit/s, {} bytes", item.rate as f64 / 1e6, item.size);
+    // the streams on the disk while it plays, for quick seeks
+    let root = cache::root();
+    cache::clean(&root);
+    let dir = root.join(std::process::id().to_string());
+    item.local_video = cache::start(&item.choice.video, &dir);
+    if let Some(a) = &item.choice.audio {
+        item.local_audio = cache::start(a, &dir);
+    }
     let server = server::StreamServer::start(port, ffmpeg)?;
     let ip = r.ip().context("the renderer's address")?;
     let stream_url = server.url_for(ip)?;
@@ -146,6 +155,7 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
             _ => {}
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -172,7 +182,14 @@ fn main() -> anyhow::Result<()> {
         Command::Cast { renderer, max_height, port, ffmpeg, video } => cast(&agent, &renderer, max_height, port, ffmpeg, &video)?,
         Command::Serve { max_height, port, ffmpeg, video } => {
             let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, max_height)?;
-            let item = stream::Item::new(choice);
+            let mut item = stream::Item::new(choice);
+            let root = cache::root();
+            cache::clean(&root);
+            let dir = root.join(std::process::id().to_string());
+            item.local_video = cache::start(&item.choice.video, &dir);
+            if let Some(a) = &item.choice.audio {
+                item.local_audio = cache::start(a, &dir);
+            }
             let server = server::StreamServer::start(port, ffmpeg)?;
             eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
             server.set(item);

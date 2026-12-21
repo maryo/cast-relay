@@ -8,6 +8,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::cache::Local;
 use crate::ytdlp::{Choice, Stream};
 
 pub const TS_PACKET: u64 = 188;
@@ -60,17 +61,27 @@ pub struct Item {
     pub choice: Choice,
     pub rate: u64,
     pub size: u64,
+    /// The streams' local copies, once downloaded (see cache).
+    pub local_video: Local,
+    pub local_audio: Local,
 }
 
 impl Item {
     pub fn new(choice: Choice) -> Item {
         let rate = mux_rate(choice.kbps());
         let size = size(rate, choice.duration);
-        Item { choice, rate, size }
+        Item { choice, rate, size, local_video: Local::default(), local_audio: Local::default() }
     }
 }
 
-fn input_args(args: &mut Vec<String>, s: &Stream, start: Duration) {
+fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, start: Duration) {
+    if let Some(p) = local.path() {
+        if !start.is_zero() {
+            args.extend(["-ss".into(), format!("{:.3}", start.as_secs_f64())]);
+        }
+        args.extend(["-i".into(), p.to_string_lossy().into_owned()]);
+        return;
+    }
     // as yt-dlp fetches it
     if let Some(ua) = s.headers.get("User-Agent") {
         args.extend(["-user_agent".into(), ua.clone()]);
@@ -101,9 +112,9 @@ fn input_args(args: &mut Vec<String>, s: &Stream, start: Duration) {
 pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     let c = &item.choice;
     let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error"].iter().map(|s| s.to_string()).collect();
-    input_args(&mut args, &c.video, start);
+    input_args(&mut args, &c.video, &item.local_video, start);
     if let Some(a) = &c.audio {
-        input_args(&mut args, a, start);
+        input_args(&mut args, a, &item.local_audio, start);
     }
     let audio_map = if c.audio.is_some() { "1:a:0" } else { "0:a:0?" };
     // more than 30 frames a second at 1080p is level 4.2
@@ -111,7 +122,8 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     let video_rate = (item.rate * 3 / 4).to_string();
     for a in [
         "-map", "0:v:0", "-map", audio_map,
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+        // zerolatency: no frames waited for ahead, the stream starts sooner
+        "-c:v", "libx264", "-preset", "medium", "-tune", "zerolatency", "-crf", "18", "-pix_fmt", "yuv420p",
         "-profile:v", "high", "-level:v", level,
         "-maxrate", &video_rate, "-bufsize", &video_rate,
         "-c:a", "ac3", "-b:a", "256k",
@@ -238,6 +250,8 @@ mod tests {
             },
             rate: 6_000_000,
             size: 0,
+            local_video: Local::default(),
+            local_audio: Local::default(),
         };
         let shell = if cfg!(windows) { "cmd" } else { "true" };
         let mut r = RangeReader::start(shell, &item, 0, 2 * TS_PACKET).unwrap();

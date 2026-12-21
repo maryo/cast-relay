@@ -1819,12 +1819,12 @@ impl MainWindow {
                     TextBox::new()
                         // the default shown empty: its hint says what it does
                         .text(if self.config.ffmpeg.trim() == "ffmpeg" { "" } else { self.config.ffmpeg.as_str() })
-                        .placeholder_text(tr("Automaticky (složka FFmpeg u Cast Relay, jinak systémová cesta)", "Automatic (the FFmpeg folder by Cast Relay, else the system path)"))
+                        .placeholder_text(tr("Automaticky (složka FFmpeg u Cast Relay, jinak proměnná Path)", "Automatic (the FFmpeg folder by Cast Relay, else the Path variable)"))
                         .on_text_changed(context.callback(|t: Rc<str>| Msg::Ffmpeg(t.to_string())))
                         .tip(wrap(
                             tr(
-                                "Cast Relay převádí video z YouTube programem FFmpeg do formátu, který zařízení přehraje. Bez něj se video nepřehraje. Prázdné: najde se sám (složka FFmpeg u Cast Relay, kam ho uloží tlačítko Stáhnout, jinak systémová cesta); jinak vyberte ffmpeg.exe tlačítkem Procházet. Stáhnout ho jde z ffmpeg.org.",
-                                "Cast Relay converts the video from YouTube with FFmpeg into a format the device plays. Without it nothing plays. Empty: it is found (the FFmpeg folder by Cast Relay, where Download puts it, else the system path); else pick ffmpeg.exe by Browse. It can be downloaded from ffmpeg.org.",
+                                "Cast Relay převádí video z YouTube programem FFmpeg do formátu, který zařízení přehraje. Bez něj se video nepřehraje. Prázdné: najde se sám (složka FFmpeg u Cast Relay, kam ho uloží tlačítko Stáhnout, jinak proměnná prostředí Path); jinak vyberte ffmpeg.exe tlačítkem Procházet. Stáhnout ho jde z ffmpeg.org.",
+                                "Cast Relay converts the video from YouTube with FFmpeg into a format the device plays. Without it nothing plays. Empty: it is found (the FFmpeg folder by Cast Relay, where Download puts it, else the Path environment variable); else pick ffmpeg.exe by Browse. It can be downloaded from ffmpeg.org.",
                             ),
                             50,
                         )),
@@ -1849,7 +1849,7 @@ impl MainWindow {
                 if self.ffmpeg_on_path {
                     line.push(
                         HyperlinkButton::new()
-                            .content(TextBlock::new().text(tr("Použít FFmpeg ze systémové cesty", "Use FFmpeg from the system's PATH")).font_size(12.0))
+                            .content(TextBlock::new().text(tr("Použít FFmpeg z proměnné Path", "Use FFmpeg from the Path variable")).font_size(12.0))
                             .on_click(context.callback(|()| Msg::Ffmpeg("ffmpeg".into())))
                             .into(),
                     );

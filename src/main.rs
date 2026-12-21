@@ -10,6 +10,7 @@ mod gui;
 mod didl;
 mod hls;
 mod lounge;
+mod languages;
 mod mkv;
 mod netid;
 mod receiver;

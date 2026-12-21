@@ -135,6 +135,40 @@ fn ask() -> Vec<Network> {
     networks
 }
 
+#[cfg(windows)]
+/// The networks the computer is on that have a router: their routers and
+/// the names Windows gives them ("Síť", a Wi-Fi's name).
+pub fn named() -> Vec<(String, String)> {
+    use std::os::windows::process::CommandExt;
+    let names: std::collections::HashMap<u32, String> = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-NetConnectionProfile | ForEach-Object { \"$($_.InterfaceIndex)=$($_.Name)\" }"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let (i, n) = l.trim().split_once('=')?;
+                    Some((i.parse().ok()?, n.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::netid::current()
+        .into_iter()
+        .filter_map(|n| {
+            let router = n.router?;
+            let name = names.get(&n.index).cloned().unwrap_or_else(|| n.interface.clone());
+            Some((router, name))
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn named() -> Vec<(String, String)> {
+    current().into_iter().filter_map(|n| Some((n.router?, n.interface))).collect()
+}
+
 #[cfg(not(windows))]
 fn ask() -> Vec<Network> {
     Vec::new()

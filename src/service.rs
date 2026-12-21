@@ -306,6 +306,17 @@ mod windows_impl {
                 }
             }
         }
+        // settings of its own still without networks, the computer on a
+        // public network (as Windows has it), not a private one: only the
+        // network it is installed on (a café's would serve it too)
+        let config_file = config_path();
+        let fresh = std::fs::read_to_string(&config_file).map(|t| !t.contains("\"allowed_networks\"")).unwrap_or(true);
+        let kinds = super::firewall().map(|f| f.current).unwrap_or(0);
+        if fresh && kinds & PUBLIC != 0 && kinds & PRIVATE == 0 {
+            let mut c = crate::config::Config::load(&config_file)?;
+            c.allowed_networks = Some(crate::netid::named().into_iter().map(|(router, name)| crate::config::AllowedNetwork { router, name }).collect());
+            c.save(&config_file)?;
+        }
         std::fs::write(wrapper(), WINSW).with_context(|| format!("cannot write {}", wrapper().display()))?;
         let xml = format!(
             "<service>\r\n  <id>{NAME}</id>\r\n  <name>{DISPLAY}</name>\r\n  <description>Cast Relay: plays casts on a DLNA device</description>\r\n  \

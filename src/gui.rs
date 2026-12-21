@@ -94,7 +94,7 @@ pub struct Input {
 pub fn run(config: Option<PathBuf>) -> anyhow::Result<()> {
     hide_console();
     set_language();
-    let (w, h) = window_size(800.0, 920.0);
+    let (w, h) = window_size(800.0, 760.0);
     let policy = WindowPolicy::new().client_size(w, h).minimum_client_size(560.0, 420.0);
     App::run_component_with_policy::<MainWindow>(Input { config }, policy)
         .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))
@@ -158,29 +158,8 @@ const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 /// Containers offered, as config.json has them.
 const CONTAINERS: [&str; 2] = ["matroska", "mpegts"];
 
-/// Languages offered: ISO 639-1 codes, their names.
-const LANGUAGES: [(&str, &str, &str); 20] = [
-    ("cs", "Čeština", "Czech"),
-    ("sk", "Slovenština", "Slovak"),
-    ("en", "Angličtina", "English"),
-    ("de", "Němčina", "German"),
-    ("fr", "Francouzština", "French"),
-    ("es", "Španělština", "Spanish"),
-    ("it", "Italština", "Italian"),
-    ("pl", "Polština", "Polish"),
-    ("hu", "Maďarština", "Hungarian"),
-    ("ru", "Ruština", "Russian"),
-    ("uk", "Ukrajinština", "Ukrainian"),
-    ("pt", "Portugalština", "Portuguese"),
-    ("nl", "Nizozemština", "Dutch"),
-    ("sv", "Švédština", "Swedish"),
-    ("da", "Dánština", "Danish"),
-    ("fi", "Finština", "Finnish"),
-    ("tr", "Turečtina", "Turkish"),
-    ("ja", "Japonština", "Japanese"),
-    ("ko", "Korejština", "Korean"),
-    ("zh", "Čínština", "Chinese"),
-];
+/// Languages offered: Debian's iso-codes' (as dms's window).
+use crate::languages::LANGUAGES;
 
 /// A language's name, its code when not offered.
 fn language_name(code: &str) -> String {
@@ -317,7 +296,9 @@ enum Msg {
     MaxHeight(Option<usize>),
     SourceHeight(Option<usize>),
     OriginalAudio(bool),
-    AddLanguage(Which, Option<usize>),
+    LanguageTyped(Which, String),
+    LanguageChosen(Which, String),
+    MoveLanguage(Which, usize),
     RemoveLanguage(Which, String),
     AutomaticSubtitles(bool),
     Container(Option<usize>),
@@ -360,6 +341,8 @@ struct MainWindow {
     config: Config,
     audio_languages: Vec<String>,
     subtitle_languages: Vec<String>,
+    /// What is typed to add a language, audio's and subtitles'.
+    language_typed: [String; 2],
     port: String,
     devices: Vec<Device>,
     search_task: Option<ComponentTask>,
@@ -383,9 +366,30 @@ struct MainWindow {
     networks_task: Option<ComponentTask>,
 }
 
-/// The languages offered that aren't in the list, to add.
-fn remaining(list: &[String]) -> Vec<&'static (&'static str, &'static str, &'static str)> {
-    LANGUAGES.iter().filter(|l| !list.iter().any(|c| crate::subtitles::primary(c) == l.0)).collect()
+/// The languages offered that aren't in the list whose names have the
+/// text typed (in the window's language; the first ten, by name).
+fn suggestions(list: &[String], typed: &str) -> Vec<String> {
+    let fold = |t: &str| deunicode::deunicode(t).to_lowercase();
+    let typed = fold(typed.trim());
+    // nothing typed: no list (it would open again after one is chosen)
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = LANGUAGES
+        .iter()
+        .filter(|l| !list.iter().any(|c| crate::subtitles::primary(c) == l.0))
+        .map(|l| tr(l.1, l.2).to_string())
+        .filter(|n| fold(n).contains(&typed))
+        .collect();
+    // those starting so first
+    names.sort_by_key(|n| (!fold(n).starts_with(&typed), fold(n)));
+    names.truncate(10);
+    names
+}
+
+/// The code of a language named so (in either language).
+fn language_code(name: &str) -> Option<&'static str> {
+    LANGUAGES.iter().find(|l| l.1 == name || l.2 == name).map(|l| l.0)
 }
 
 impl MainWindow {
@@ -419,7 +423,7 @@ impl MainWindow {
     }
 
     fn poll_now(&mut self, context: &ComponentContext<Self>) {
-        let want_log = self.tab == 1;
+        let want_log = self.tab == 2;
         let log_path = service::log_path();
         self.poll_task = Some(context.spawn_background(move |_| {
             if want_log {
@@ -488,34 +492,6 @@ impl MainWindow {
     }
 }
 
-/// The networks the computer is on that have a router: their routers and
-/// the names Windows gives them ("Síť", a Wi-Fi's name).
-fn networks_here() -> Vec<(String, String)> {
-    use std::os::windows::process::CommandExt;
-    let names: std::collections::HashMap<u32, String> = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-NetConnectionProfile | ForEach-Object { \"$($_.InterfaceIndex)=$($_.Name)\" }"])
-        .creation_flags(0x0800_0000)
-        .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter_map(|l| {
-                    let (i, n) = l.trim().split_once('=')?;
-                    Some((i.parse().ok()?, n.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    crate::netid::current()
-        .into_iter()
-        .filter_map(|n| {
-            let router = n.router?;
-            let name = names.get(&n.index).cloned().unwrap_or_else(|| n.interface.clone());
-            Some((router, name))
-        })
-        .collect()
-}
-
 /// The log's last lines.
 fn read_log(path: &std::path::Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
@@ -550,6 +526,7 @@ impl Component for MainWindow {
             config: Config::default(),
             audio_languages: Vec::new(),
             subtitle_languages: Vec::new(),
+            language_typed: [String::new(), String::new()],
             port: String::new(),
             devices: Vec::new(),
             search_task: None,
@@ -573,14 +550,20 @@ impl Component for MainWindow {
         me.search(context);
         me.update(Msg::FfmpegCheckNow(0), context);
         me.check_firewall(context);
-        me.networks_task = Some(context.spawn_background(|_| Msg::Networks(networks_here())));
+        me.networks_task = Some(context.spawn_background(|_| Msg::Networks(crate::netid::named())));
         me
     }
 
     fn update(&mut self, message: Msg, context: &ComponentContext<Self>) {
         match message {
             Msg::Tab(t) => {
-                self.tab = if t == tr("Log", "Log") { 1 } else { 0 };
+                self.tab = if t == tr("Log", "Log") {
+                    2
+                } else if t == tr("Pokročilé", "Advanced") {
+                    1
+                } else {
+                    0
+                };
                 self.poll_now(context);
             }
             Msg::Poll => self.poll_now(context),
@@ -641,11 +624,9 @@ impl Component for MainWindow {
             Msg::Networks(n) => self.networks = Some(n),
             Msg::NetworkMode(Some(0)) => self.config.allowed_networks = None,
             Msg::NetworkMode(Some(_)) => {
+                // none ticked: the window says it serves nowhere then
                 if self.config.allowed_networks.is_none() {
-                    // only here: the networks the computer is on now
-                    let here = self.networks.clone().unwrap_or_default();
-                    self.config.allowed_networks =
-                        Some(here.into_iter().map(|(router, name)| crate::config::AllowedNetwork { router, name }).collect());
+                    self.config.allowed_networks = Some(Vec::new());
                 }
             }
             Msg::NetworkMode(None) => {}
@@ -681,13 +662,22 @@ impl Component for MainWindow {
                 }
             }
             Msg::OriginalAudio(v) => self.config.prefer_original_audio = v,
-            Msg::AddLanguage(which, Some(i)) => {
+            Msg::LanguageTyped(which, t) => self.language_typed[which as usize] = t,
+            Msg::LanguageChosen(which, name) => {
                 let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
-                if let Some(l) = remaining(list).get(i) {
-                    list.push(l.0.to_string());
+                if let Some(code) = language_code(&name) {
+                    if !list.iter().any(|c| crate::subtitles::primary(c) == code) {
+                        list.push(code.to_string());
+                    }
+                }
+                self.language_typed[which as usize].clear();
+            }
+            Msg::MoveLanguage(which, i) => {
+                let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
+                if i > 0 && i < list.len() {
+                    list.swap(i - 1, i);
                 }
             }
-            Msg::AddLanguage(_, None) => {}
             Msg::RemoveLanguage(which, code) => {
                 let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
                 list.retain(|c| *c != code);
@@ -821,15 +811,15 @@ impl Component for MainWindow {
                     .grid_row(3)
                     .margin(Thickness::new(-12.0, 0.0, 0.0, 0.0))
                     .items(
-                        [tr("Nastavení", "Settings"), tr("Log", "Log")]
+                        [tr("Přehrávání", "Playing"), tr("Pokročilé", "Advanced"), tr("Log", "Log")]
                             .iter()
                             .enumerate()
                             .map(|(i, t)| -> View { SelectorBarItem::new().text(*t).is_selected(i == self.tab).into() })
                             .collect::<Vec<View>>(),
                     )
                     .on_selected_text_changed(context.callback(|t: Option<Rc<str>>| Msg::Tab(t.map(|t| t.to_string()).unwrap_or_default()))),
-                Border::new().grid_row(4).content(if self.tab == 1 { self.log_view() } else { self.settings_view(context) }),
-                Border::new().grid_row(5).content(if self.tab == 1 { Border::new().into() } else { self.save_bar(context) }),
+                Border::new().grid_row(4).content(if self.tab == 2 { self.log_view() } else { self.settings_view(context) }),
+                Border::new().grid_row(5).content(if self.tab == 2 { Border::new().into() } else { self.save_bar(context) }),
             ));
         let content = Border::new().grid_row(1).content(content);
         let content: View = match self.firewall_dialog {
@@ -1093,78 +1083,106 @@ impl MainWindow {
             .on_closed(context.callback(Msg::FirewallClosed))
     }
 
-    /// The networks allowed, each removable, and this one to add.
+    /// The networks known (those allowed, the ones the computer is on), each
+    /// ticked when allowed.
     fn networks_list(&self, context: &ViewContext<Self>) -> Grid {
         let Some(list) = &self.config.allowed_networks else { return Grid::new().grid_column(1) };
-        let mut children: Vec<View> = list
-            .iter()
-            .map(|n| -> View {
-                let r = n.router.clone();
-                let label = if n.name.is_empty() { n.router.clone() } else { n.name.clone() };
-                Button::new()
-                    .padding(Thickness::new(10.0, 4.0, 8.0, 5.0))
-                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        TextBlock::new().text(label).vertical_alignment(VerticalAlignment::Center),
-                        FontIcon::new().glyph("\u{E711}").font_size(10.0).vertical_alignment(VerticalAlignment::Center),
-                    )))
-                    .on_click(context.callback(move |()| Msg::RemoveNetwork(r.clone())))
-                    .tip(format!("{} ({})", tr("Odebrat; router", "Remove; router"), n.router))
-            })
-            .collect();
-        for (router, name) in self.networks.iter().flatten() {
-            if !list.iter().any(|n| &n.router == router) {
-                let (r, nm) = (router.clone(), name.clone());
-                children.push(
-                    Button::new()
-                        .content(format!("{} „{name}“", tr("Přidat tuto síť", "Add this network")))
-                        .on_click(context.callback(move |()| Msg::AddNetwork(r.clone(), nm.clone())))
-                        .into(),
-                );
+        let here = self.networks.clone().unwrap_or_default();
+        let mut known: Vec<(String, String, bool)> = list.iter().map(|n| (n.router.clone(), n.name.clone(), false)).collect();
+        for (router, name) in &here {
+            match known.iter_mut().find(|k| &k.0 == router) {
+                Some(k) => k.2 = true,
+                None => known.push((router.clone(), name.clone(), true)),
             }
         }
-        // none chosen: served nowhere (but on networks without a router)
+        let mut children: Vec<View> = known
+            .into_iter()
+            .map(|(router, name, current)| -> View {
+                let ticked = list.iter().any(|n| n.router == router);
+                let label = format!(
+                    "{}{}",
+                    if name.is_empty() { router.as_str() } else { name.as_str() },
+                    if current { tr(" (aktuální)", " (this one)") } else { "" }
+                );
+                let (r, n) = (router.clone(), name.clone());
+                CheckBox::new()
+                    .is_checked(ticked)
+                    .content(checkbox_text(&label))
+                    .on_is_checked_changed(context.callback(move |v: Option<bool>| {
+                        if v.unwrap_or(false) { Msg::AddNetwork(r.clone(), n.clone()) } else { Msg::RemoveNetwork(r.clone()) }
+                    }))
+                    .tip(format!("{} {router}", tr("Router", "Router")))
+                    .into()
+            })
+            .collect();
+        // none ticked: served nowhere (but on networks without a router)
         if list.is_empty() {
             children.push(
                 TextBlock::new()
                     .text(tr("Žádná síť: Cast Relay nebude dostupný nikde.", "No network: Cast Relay won't be served anywhere."))
                     .foreground(ThemeBrush::SystemCritical)
-                    .vertical_alignment(VerticalAlignment::Center)
+                    .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
                     .into(),
             );
         }
-        Grid::new().grid_column(1).children(vec![StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(children).into()])
+        Grid::new().grid_column(1).children(vec![StackPanel::new().spacing(2.0).children(children).into()])
     }
 
     /// The languages of a list, each removable, and a list to add one more.
     fn language_picker(&self, which: Which, context: &ViewContext<Self>) -> View {
         let list = if which == Which::Audio { &self.audio_languages } else { &self.subtitle_languages };
-        let mut children: Vec<View> = list
+        let small = |glyph: &str| FontIcon::new().glyph(glyph).font_size(10.0);
+        // the languages in order (the first wanted first): ‹ moves one
+        // earlier, ✕ removes it
+        let mut parts: Vec<View> = list
             .iter()
-            .map(|code| -> View {
+            .enumerate()
+            .map(|(i, code)| -> View {
                 let c = code.clone();
-                Button::new()
-                    .padding(Thickness::new(10.0, 4.0, 8.0, 5.0))
-                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        TextBlock::new().text(language_name(code)).vertical_alignment(VerticalAlignment::Center),
-                        FontIcon::new().glyph("\u{E711}").font_size(10.0).vertical_alignment(VerticalAlignment::Center),
-                    )))
-                    .on_click(context.callback(move |()| Msg::RemoveLanguage(which, c.clone())))
-                    .tip(tr("Odebrat", "Remove"))
+                let mut chip: Vec<View> = Vec::new();
+                if i > 0 {
+                    chip.push(
+                        Button::new()
+                            .style(ButtonStyle::Subtle)
+                            .padding(Thickness::new(5.0, 4.0, 5.0, 4.0))
+                            .content(small("\u{E76B}"))
+                            .on_click(context.callback(move |()| Msg::MoveLanguage(which, i)))
+                            .tip(tr("Dřív (má přednost)", "Earlier (comes first)"))
+                            .into(),
+                    );
+                }
+                chip.push(TextBlock::new().text(language_name(code)).vertical_alignment(VerticalAlignment::Center).margin(Thickness::new(if i > 0 { 2.0 } else { 10.0 }, 0.0, 2.0, 0.0)).into());
+                chip.push(
+                    Button::new()
+                        .style(ButtonStyle::Subtle)
+                        .padding(Thickness::new(5.0, 4.0, 5.0, 4.0))
+                        .content(small("\u{E711}"))
+                        .on_click(context.callback(move |()| Msg::RemoveLanguage(which, c.clone())))
+                        .tip(tr("Odebrat", "Remove"))
+                        .into(),
+                );
+                Border::new()
+                    .background(ThemeBrush::CardBackground)
+                    .border_brush(ThemeBrush::CardStroke)
+                    .border_thickness(Thickness::uniform(1.0))
+                    .corner_radius(4.0)
+                    .padding(Thickness::new(2.0, 1.0, 2.0, 1.0))
+                    .content(StackPanel::new().orientation(Orientation::Horizontal).children(chip))
+                    .into()
             })
             .collect();
-        let rest = remaining(list);
-        if !rest.is_empty() {
-            children.push(
-                ComboBox::new()
-                    .min_width(150.0)
-                    .placeholder_text(tr("Přidat jazyk…", "Add a language…"))
-                    .items_source(rest.iter().map(|l| tr(l.1, l.2).to_string()).collect::<Vec<_>>())
-                    .selected_index(None)
-                    .on_selection_changed(context.callback(move |i: Option<usize>| Msg::AddLanguage(which, i)))
-                    .into(),
-            );
-        }
-        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(children).into()
+        let typed = &self.language_typed[which as usize];
+        parts.push(
+            AutoSuggestBox::new()
+                .width(170.0)
+                .placeholder_text(tr("Přidat jazyk…", "Add a language…"))
+                .text(typed.as_str())
+                .items_source(suggestions(list, typed))
+                .on_text_changed(context.callback(move |t: Rc<str>| Msg::LanguageTyped(which, t.to_string())))
+                .on_suggestion_chosen(context.callback(move |t: Rc<str>| Msg::LanguageChosen(which, t.to_string())))
+                .into(),
+        );
+        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(parts).into()
     }
 
     fn error_bar(&self, context: &ViewContext<Self>) -> View {
@@ -1190,6 +1208,17 @@ impl MainWindow {
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .vertical_alignment(VerticalAlignment::Center)
                 .margin(Thickness::new(0.0, 0.0, 0.0, 2.0))
+                .into()
+        };
+        // the name of a list, at its top: on the line of its first item's
+        // text (`down`: how far that is from the top)
+        let heading_top = |t: &'static str, row: i32, down: f64| -> View {
+            TextBlock::new()
+                .grid_row(row)
+                .text(t)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .vertical_alignment(VerticalAlignment::Top)
+                .margin(Thickness::new(0.0, down, 0.0, 0.0))
                 .into()
         };
         let (device_items, device_selected) = self.device_items();
@@ -1344,25 +1373,18 @@ impl MainWindow {
             ComboBox::new()
                 .grid_row(8)
                 .grid_column(1)
-                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
                 .items_source(vec![
-                    tr(
-                        "Matroska: titulky i zvukové stopy se přepínají na zařízení (doporučeno)",
-                        "Matroska: subtitles and audio tracks switched on the device (recommended)",
-                    )
-                    .to_string(),
-                    tr(
-                        "MPEG-TS: pro zařízení, která Matrosku nepřehrají (titulky nejdou přepínat)",
-                        "MPEG-TS: for devices that don't play Matroska (subtitles can't be switched)",
-                    )
-                    .to_string(),
+                    tr("Matroska (doporučeno)", "Matroska (recommended)").to_string(),
+                    "MPEG-TS".to_string(),
                 ])
                 .selected_index(CONTAINERS.iter().position(|c| *c == self.config.container))
                 .on_selection_changed(context.callback(Msg::Container))
                 .tip(wrap(
                     tr(
-                        "Formát videa posílaného do zařízení. Matroska nese titulky v sobě, takže je zařízení umí zapnout, vypnout a přepnout. MPEG-TS přehraje skoro každé zařízení, titulky ale jen vypálené do obrazu (volba níže) nebo jako soubor, pokud ho zařízení umí načíst.",
-                        "The format of the video sent to the device. Matroska carries the subtitles in it, so the device switches them on, off and between languages. Nearly any device plays MPEG-TS, but subtitles only burnt into the picture (below) or as a file, if the device takes one.",
+                        "Formát videa posílaného do zařízení. Matroska nese titulky i další zvukové stopy v sobě, takže je zařízení umí zapnout, vypnout a přepnout. MPEG-TS přehraje skoro každé zařízení; titulky dostane jako soubor (záleží na zařízení, jestli ho načte) nebo vypálené do obrazu.",
+                        "The format of the video sent to the device. Matroska carries the subtitles and more audio tracks in it, so the device switches them on, off and between languages. Nearly any device plays MPEG-TS; subtitles go to it as a file (whether it takes one depends on the device) or burnt into the picture.",
                     ),
                     50,
                 ))
@@ -1381,9 +1403,12 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Port", "Port"), 10),
+        ];
+        // the second tab: what is rarely changed
+        let advanced: Vec<View> = vec![
+            heading(tr("Port", "Port"), 0),
             NumberBox::new()
-                .grid_row(10)
+                .grid_row(0)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1396,9 +1421,9 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Program ffmpeg", "ffmpeg program"), 11),
+            heading(tr("Program ffmpeg", "ffmpeg program"), 1),
             Grid::new()
-                .grid_row(11)
+                .grid_row(1)
                 .grid_column(1)
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(8.0)
@@ -1441,7 +1466,7 @@ impl MainWindow {
                     );
                 }
                 StackPanel::new()
-                    .grid_row(12)
+                    .grid_row(2)
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
                     .spacing(6.0)
@@ -1449,9 +1474,9 @@ impl MainWindow {
                     .children(line)
                     .into()
             },
-            heading(tr("Úroveň logu", "Log level"), 13),
+            heading(tr("Úroveň logu", "Log level"), 3),
             ComboBox::new()
-                .grid_row(13)
+                .grid_row(3)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1470,34 +1495,33 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Dostupnost v sítích", "Networks served"), 14),
-            ComboBox::new()
-                .grid_row(14)
+            heading_top(tr("Dostupnost v sítích", "Networks served"), 4, 14.0),
+            RadioButtons::new()
+                .max_columns(2)
+                .grid_row(4)
                 .grid_column(1)
-                .width(SHORT_CHOICE)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .items_source(vec![tr("Všechny sítě", "All networks").to_string(), tr("Jen vybrané sítě", "Only those chosen").to_string()])
+                .items_source(vec![tr("Všechny sítě", "All networks").to_string(), tr("Jen zaškrtnuté sítě", "Only those ticked").to_string()])
                 .selected_index(Some(usize::from(self.config.allowed_networks.is_some())))
                 .on_selection_changed(context.callback(Msg::NetworkMode))
                 .tip(wrap(
                     tr(
-                        "Kde se Cast Relay ukazuje a přijímá videa. Jen ve vybraných sítích: třeba doma, ne v kavárně; síť se pozná podle routeru. Sítě bez routeru (VPN) platí vždy. Vždy jen z místní sítě, ne z internetu.",
-                        "Where Cast Relay shows and takes videos. Only on the networks chosen: at home, say, not in a café; a network is told by its router. Networks without a router (VPNs) always count. Always from the local network only, not the internet.",
+                        "Kde je Cast Relay dostupný: jen zaškrtnuté sítě třeba doma, ne v kavárně (síť se pozná podle routeru). Jinde se neohlásí a nic nepřijme. Sítě bez routeru (VPN) platí vždy. Vždy jen z místní sítě, ne z internetu.",
+                        "Where Cast Relay is served: only the networks ticked, at home, say, not in a café (a network is told by its router). Elsewhere it doesn't announce itself nor take anything. Networks without a router (VPNs) always count. Always from the local network only, not the internet.",
                     ),
                     50,
                 ))
                 .into(),
-            self.networks_list(context).grid_row(15).into(),
+            self.networks_list(context).grid_row(5).into(),
         ];
         ScrollViewer::new()
             .content(
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, 16.0, 0.0))
                     .columns([GridLength::Pixel(190.0), GridLength::STAR])
-                    .rows(vec![GridLength::Auto; 16])
+                    .rows(vec![GridLength::Auto; 10])
                     .column_spacing(12.0)
                     .row_spacing(10.0)
-                    .children(rows),
+                    .children(if self.tab == 1 { advanced } else { rows }),
             )
             .into()
     }

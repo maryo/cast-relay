@@ -88,18 +88,44 @@ fn download(agent: &ureq::Agent, s: &Stream, path: &Path) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Downloads `s` into `dir` in the background; the copy's path is set when
-/// it is complete.
-pub fn start(s: &Stream, dir: &Path) -> Local {
+/// An HLS stream copied by ffmpeg into an MP4 file (indexed, so that
+/// ffmpeg seeks in it).
+fn download_hls(ffmpeg: &str, s: &Stream, path: &Path) -> anyhow::Result<()> {
+    let part = path.with_extension("part.mp4");
+    let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"].iter().map(|a| a.to_string()).collect();
+    if let Some(ua) = s.headers.get("User-Agent") {
+        args.extend(["-user_agent".into(), ua.clone()]);
+    }
+    args.extend(["-i".into(), s.url.clone(), "-map".into(), "0:v?".into(), "-map".into(), "0:a?".into(), "-c".into(), "copy".into(), "-f".into(), "mp4".into()]);
+    args.push(part.to_string_lossy().into_owned());
+    let status = std::process::Command::new(ffmpeg).args(&args).stdin(std::process::Stdio::null()).status()?;
+    if !status.success() {
+        anyhow::bail!("ffmpeg: {status}");
+    }
+    fs::rename(&part, path)?;
+    Ok(())
+}
+
+/// Downloads `s` into `dir` in the background (HLS through ffmpeg); the
+/// copy's path is set when it is complete.
+pub fn start(s: &Stream, dir: &Path, ffmpeg: &str) -> Local {
     let local = Local::default();
     let l = local.clone();
     let s = s.clone();
-    let path = dir.join(format!("{}.stream", sanitize(&s.format_id)));
+    let ext = if s.is_hls() { "mp4" } else { "stream" };
+    let path = dir.join(format!("{}.{ext}", sanitize(&s.format_id)));
     let dir = dir.to_path_buf();
+    let ffmpeg = ffmpeg.to_string();
     thread::spawn(move || {
         let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();
         let begun = std::time::Instant::now();
-        let r = fs::create_dir_all(&dir).map_err(anyhow::Error::from).and_then(|_| download(&agent, &s, &path));
+        let r = fs::create_dir_all(&dir).map_err(anyhow::Error::from).and_then(|_| {
+            if s.is_hls() {
+                download_hls(&ffmpeg, &s, &path)
+            } else {
+                download(&agent, &s, &path)
+            }
+        });
         match r {
             Ok(()) => {
                 let mb = fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);

@@ -230,9 +230,9 @@ impl Ctx {
         let title = choice.title.clone();
         let mut item = Item::new(choice);
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
-        item.local_video = cache::start(&item.choice.video, &dir);
+        item.local_video = cache::start(&item.choice.video, &dir, &self.opts.ffmpeg);
         if let Some(a) = &item.choice.audio {
-            item.local_audio = cache::start(a, &dir);
+            item.local_audio = cache::start(a, &dir, &self.opts.ffmpeg);
         }
         self.server.set(item);
         let stream_url = self.server.url_for(self.renderer_ip)?;

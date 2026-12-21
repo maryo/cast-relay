@@ -144,9 +144,9 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
     let root = cache::root();
     cache::clean(&root);
     let dir = root.join(std::process::id().to_string());
-    item.local_video = cache::start(&item.choice.video, &dir);
+    item.local_video = cache::start(&item.choice.video, &dir, &ffmpeg);
     if let Some(a) = &item.choice.audio {
-        item.local_audio = cache::start(a, &dir);
+        item.local_audio = cache::start(a, &dir, &ffmpeg);
     }
     let server = server::StreamServer::start(port, ffmpeg, None)?;
     let ip = r.ip().context("the renderer's address")?;
@@ -209,9 +209,9 @@ fn main() -> anyhow::Result<()> {
             let root = cache::root();
             cache::clean(&root);
             let dir = root.join(std::process::id().to_string());
-            item.local_video = cache::start(&item.choice.video, &dir);
+            item.local_video = cache::start(&item.choice.video, &dir, &ffmpeg);
             if let Some(a) = &item.choice.audio {
-                item.local_audio = cache::start(a, &dir);
+                item.local_audio = cache::start(a, &dir, &ffmpeg);
             }
             let server = server::StreamServer::start(port, ffmpeg, None)?;
             eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);

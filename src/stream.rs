@@ -244,7 +244,7 @@ mod tests {
                 duration: 1.0,
                 video: Stream {
                     format_id: "v".into(), url: "x".into(), headers: Default::default(),
-                    vcodec: "avc1".into(), acodec: "none".into(), height: 1080, fps: 25.0, kbps: 1000.0,
+                    vcodec: "avc1".into(), acodec: "none".into(), height: 1080, fps: 25.0, kbps: 1000.0, protocol: "https".into(),
                 },
                 audio: None,
             },
@@ -269,7 +269,7 @@ mod tests {
             format_id: id.into(), url: format!("https://h/{id}"), headers: Default::default(),
             vcodec: if id == "v" { "avc1".into() } else { "none".into() },
             acodec: if id == "a" { "mp4a".into() } else { "none".into() },
-            height: 1080, fps: 60.0, kbps: 1000.0,
+            height: 1080, fps: 60.0, kbps: 1000.0, protocol: "https".into(),
         };
         let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")) });
         let a = ffmpeg_args(&item, Duration::from_secs(30)).join(" ");

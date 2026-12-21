@@ -20,6 +20,14 @@ pub struct Stream {
     pub fps: f64,
     /// Its bitrate, kbit/s (0 when not known).
     pub kbps: f64,
+    /// yt-dlp's protocol: "https", "m3u8_native" (HLS), ...
+    pub protocol: String,
+}
+
+impl Stream {
+    pub fn is_hls(&self) -> bool {
+        self.protocol.starts_with("m3u8")
+    }
 }
 
 /// The streams chosen to play a video.
@@ -60,6 +68,7 @@ fn stream(f: &Value) -> Option<Stream> {
         height: n("height") as u32,
         fps: n("fps"),
         kbps: if n("tbr") > 0.0 { n("tbr") } else { n("vbr") + n("abr") },
+        protocol: s("protocol"),
     })
 }
 
@@ -67,14 +76,24 @@ fn has(codec: &str) -> bool {
     !codec.is_empty() && codec != "none"
 }
 
+/// Audio only: no video, and audio (HLS audio has its codec not given).
+fn audio_only(s: &Stream) -> bool {
+    !has(&s.vcodec) && s.acodec != "none" && (has(&s.acodec) || s.is_hls())
+}
+
 fn is_h264(codec: &str) -> bool {
     codec.starts_with("avc1") || codec.starts_with("avc3") || codec == "h264"
 }
 
-/// Plain HTTP(S) first: ffmpeg seeks in it by ranges; HLS and DASH lists
-/// only when there is nothing else.
-fn direct(protocol: &str) -> bool {
-    matches!(protocol, "https" | "http" | "")
+/// HLS first: without a JavaScript runtime yt-dlp gets YouTube's direct
+/// stream URLs from a client whose URLs stop after about 20 MB (403),
+/// while its HLS lists play to the end. Then plain HTTP(S), then the rest.
+fn preference(protocol: &str) -> u8 {
+    match protocol {
+        p if p.starts_with("m3u8") => 2,
+        "https" | "http" | "" => 1,
+        _ => 0,
+    }
 }
 
 /// The streams to play a video with, from yt-dlp's JSON of it: H.264 video
@@ -83,22 +102,24 @@ fn direct(protocol: &str) -> bool {
 /// both.
 pub fn choose(info: &Value, max_height: u32) -> anyhow::Result<Choice> {
     let formats = info.get("formats").and_then(Value::as_array).context("yt-dlp gave no formats")?;
-    let protocol = |f: &Value| f.get("protocol").and_then(Value::as_str).unwrap_or("").to_string();
     let mut video_only = Vec::new();
-    let mut audio_only = Vec::new();
+    let mut audio_only_ = Vec::new();
     let mut both = Vec::new();
     for f in formats {
         let Some(s) = stream(f) else { continue };
-        let d = direct(&protocol(f));
+        let d = preference(&s.protocol);
+        if audio_only(&s) {
+            audio_only_.push((s, d));
+            continue;
+        }
         match (has(&s.vcodec), has(&s.acodec)) {
             (true, false) if s.height <= max_height => video_only.push((s, d)),
-            (false, true) => audio_only.push((s, d)),
             (true, true) if s.height <= max_height => both.push((s, d)),
             _ => {}
         }
     }
-    // the best of a kind: direct first, then the key
-    fn best<K: PartialOrd>(v: &[(Stream, bool)], ok: impl Fn(&Stream) -> bool, key: impl Fn(&Stream) -> K) -> Option<Stream> {
+    // the best of a kind: the preferred protocol first, then the key
+    fn best<K: PartialOrd>(v: &[(Stream, u8)], ok: impl Fn(&Stream) -> bool, key: impl Fn(&Stream) -> K) -> Option<Stream> {
         v.iter()
             .filter(|(s, _)| ok(s))
             .max_by(|(a, da), (b, db)| (da, key(a)).partial_cmp(&(db, key(b))).unwrap_or(std::cmp::Ordering::Equal))
@@ -106,11 +127,13 @@ pub fn choose(info: &Value, max_height: u32) -> anyhow::Result<Choice> {
     }
     let quality = |s: &Stream| (s.height, s.fps as u32, s.kbps as u64);
     let video = best(&video_only, |s| is_h264(&s.vcodec), quality).or_else(|| best(&video_only, |_| true, quality));
-    // AAC first, a DRC (dynamic range compressed) variant only when it is
-    // the only one
-    let audio = best(&audio_only, |s| s.acodec.starts_with("mp4a") && !s.format_id.contains("drc"), |s| s.kbps as u64)
-        .or_else(|| best(&audio_only, |s| !s.format_id.contains("drc"), |s| s.kbps as u64))
-        .or_else(|| best(&audio_only, |_| true, |s| s.kbps as u64));
+    // AAC (HLS audio is AAC) first, a DRC (dynamic range compressed)
+    // variant only when it is the only one; HLS's "high" over "low"
+    let akey = |s: &Stream| (s.kbps as u64, s.format_id.clone());
+    let aac = |s: &Stream| s.acodec.starts_with("mp4a") || s.is_hls();
+    let audio = best(&audio_only_, |s| aac(s) && !s.format_id.contains("drc"), akey)
+        .or_else(|| best(&audio_only_, |s| !s.format_id.contains("drc"), akey))
+        .or_else(|| best(&audio_only_, |_| true, akey));
     let title = info.get("title").and_then(Value::as_str).unwrap_or("video").to_string();
     let duration = info.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
     let (video, audio) = match (video, audio) {
@@ -164,10 +187,10 @@ mod tests {
     #[test]
     fn h264_1080p_and_aac() {
         let c = choose(&bbb(), 1080).unwrap();
-        assert_eq!(c.video.format_id, "299"); // direct HTTPS, not the HLS 312
+        assert_eq!(c.video.format_id, "312"); // HLS, not the direct 299
         assert!(c.video.vcodec.starts_with("avc1"));
         assert_eq!(c.video.height, 1080);
-        assert_eq!(c.audio.unwrap().format_id, "140"); // not 140-drc
+        assert_eq!(c.audio.unwrap().format_id, "234"); // HLS "high"
         assert_eq!(c.duration, 635.0);
     }
 
@@ -194,7 +217,7 @@ mod tests {
             {"format_id": "http-1080", "vcodec": "avc1.640028", "acodec": "mp4a.40.2", "height": 1080, "protocol": "https", "url": "u2"},
         ]});
         let c = choose(&info, 1080).unwrap();
-        assert_eq!(c.video.format_id, "http-1080");
+        assert_eq!(c.video.format_id, "hls-720"); // HLS first, even lower
         assert!(c.audio.is_none());
     }
 

@@ -66,6 +66,8 @@ pub struct Item {
     /// The streams' local copies, once downloaded (see cache).
     pub local_video: Local,
     pub local_audio: Local,
+    /// The extra audio tracks' local copies.
+    pub local_extra: Vec<Local>,
     /// The stream's end, transcoded once (see end_bytes).
     end: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
 }
@@ -78,6 +80,9 @@ impl Item {
         if let Some(a) = &self.choice.audio {
             crate::cache::prepare(a, dir, &self.local_audio);
         }
+        for (a, l) in self.choice.extra_audio.iter().zip(&self.local_extra) {
+            crate::cache::prepare(a, dir, l);
+        }
     }
 
     /// Downloads the streams into `dir` in the background (see cache):
@@ -86,6 +91,9 @@ impl Item {
         crate::cache::start(&self.choice.video, dir, &self.local_video);
         if let Some(a) = &self.choice.audio {
             crate::cache::start(a, dir, &self.local_audio);
+        }
+        for (a, l) in self.choice.extra_audio.iter().zip(&self.local_extra) {
+            crate::cache::start(a, dir, l);
         }
     }
 
@@ -119,7 +127,8 @@ impl Item {
         let scale = (height as f64 / src).min(1.0).powi(2);
         let rate = mux_rate(choice.kbps() * scale);
         let size = size(rate, choice.duration);
-        Item { choice, height, rate, size, local_video: Local::default(), local_audio: Local::default(), end: Arc::default() }
+        let local_extra = choice.extra_audio.iter().map(|_| Local::default()).collect();
+        Item { choice, height, rate, size, local_video: Local::default(), local_audio: Local::default(), local_extra, end: Arc::default() }
     }
 }
 
@@ -185,6 +194,9 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     if let Some(a) = &c.audio {
         input_args(&mut args, a, &item.local_audio, "a", start);
     }
+    for (i, (a, l)) in c.extra_audio.iter().zip(&item.local_extra).enumerate() {
+        input_args(&mut args, a, l, &format!("a{}", i + 1), start);
+    }
     let audio_map = if c.audio.is_some() { "1:a:0" } else { "0:a:0?" };
     // more than 30 frames a second at 1080p is level 4.2
     let level = if c.video.fps > 30.0 { "4.2" } else { "4.1" };
@@ -202,6 +214,17 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     ] {
         args.push(a.to_string());
     }
+    // the extra audio tracks after the original, each with its language
+    // for the renderer's choice of audio
+    for i in 0..c.extra_audio.len() {
+        args.extend(["-map".into(), format!("{}:a:0", i + 2)]);
+    }
+    let tracks = c.audio.iter().chain(&c.extra_audio);
+    for (i, a) in tracks.enumerate() {
+        if let Some(l) = iso639_2(&a.language) {
+            args.extend([format!("-metadata:s:a:{i}"), format!("language={l}")]);
+        }
+    }
     if !start.is_zero() {
         // the stream's times, not from 0 at each seek
         args.extend(["-output_ts_offset".into(), format!("{:.3}", start.as_secs_f64())]);
@@ -211,6 +234,20 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
         args.push(a.to_string());
     }
     args
+}
+
+/// ISO 639-2 (which MPEG-TS gives) for an ISO 639-1 language ("en-US":
+/// "eng").
+pub fn iso639_2(lang: &str) -> Option<&'static str> {
+    let l = lang.split(['-', '_']).next()?.to_lowercase();
+    Some(match l.as_str() {
+        "en" => "eng", "cs" => "ces", "sk" => "slk", "de" => "deu", "fr" => "fra", "es" => "spa",
+        "it" => "ita", "pt" => "por", "ru" => "rus", "uk" => "ukr", "pl" => "pol", "nl" => "nld",
+        "ja" => "jpn", "ko" => "kor", "zh" => "zho", "ar" => "ara", "hi" => "hin", "id" => "ind",
+        "he" | "iw" => "heb", "bn" => "ben", "ml" => "mal", "tr" => "tur", "sv" => "swe", "hu" => "hun",
+        "da" => "dan", "fi" => "fin", "no" | "nb" => "nor", "el" => "ell", "ro" => "ron", "vi" => "vie",
+        "th" => "tha", _ => return None,
+    })
 }
 
 /// The bytes of a range: ffmpeg's output, padded with null packets when it
@@ -316,15 +353,17 @@ mod tests {
                 duration: 1.0,
                 video: Stream {
                     format_id: "v".into(), url: "x".into(), headers: Default::default(),
-                    vcodec: "avc1".into(), acodec: "none".into(), height: 1080, fps: 25.0, kbps: 1000.0, protocol: "https".into(), original: true,
+                    vcodec: "avc1".into(), acodec: "none".into(), height: 1080, fps: 25.0, kbps: 1000.0, protocol: "https".into(), original: true, language: String::new(),
                 },
                 audio: None,
+                extra_audio: Vec::new(),
             },
             height: 1080,
             rate: 6_000_000,
             size: 0,
             local_video: Local::default(),
             local_audio: Local::default(),
+            local_extra: Vec::new(),
             end: Arc::default(),
         };
         let shell = if cfg!(windows) { "cmd" } else { "true" };
@@ -343,9 +382,9 @@ mod tests {
             format_id: id.into(), url: format!("https://h/{id}"), headers: Default::default(),
             vcodec: if id == "v" { "avc1".into() } else { "none".into() },
             acodec: if id == "a" { "mp4a".into() } else { "none".into() },
-            height: 1080, fps: 60.0, kbps: 1000.0, protocol: "https".into(), original: true,
+            height: 1080, fps: 60.0, kbps: 1000.0, protocol: "https".into(), original: true, language: String::new(),
         };
-        let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")) }, 1080);
+        let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")), extra_audio: Vec::new() }, 1080);
         let a = ffmpeg_args(&item, Duration::from_secs(30)).join(" ");
         assert!(a.contains("-ss 30.000 -i https://h/v"));
         assert!(a.contains("-ss 30.000 -i https://h/a"));

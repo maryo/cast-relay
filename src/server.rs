@@ -91,7 +91,7 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
     let cache = item.and_then(|i| match kind {
         "v" => i.local_video.hls(),
         "a" => i.local_audio.hls(),
-        _ => None,
+        k => k.strip_prefix('a').and_then(|n| n.parse::<usize>().ok()).and_then(|n| i.local_extra.get(n - 1)).and_then(|l| l.hls()),
     });
     let (Some(cache), true) = (cache, n.is_some() || rest == "init.mp4") else {
         let _ = req.respond(Response::empty(404));

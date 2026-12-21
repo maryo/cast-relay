@@ -29,6 +29,8 @@ pub struct Options {
     pub max_height: u32,
     /// The highest source to take (see ytdlp::choose).
     pub source_height: u32,
+    /// Audio tracks to add in these languages (see ytdlp::choose).
+    pub audio_languages: Vec<String>,
     /// A video to play at the start, and from when (seconds).
     pub play: Option<(String, f64)>,
 }
@@ -402,7 +404,7 @@ impl Ctx {
         self.state.lock().unwrap().playing = Some(playing.clone());
         self.send(vec![("nowPlaying", now_playing_fields(&Some(playing))), ("onStateChange", json!({"state": status::LOADING}))]);
         let url = ytdlp::video_url(video_id);
-        let choice = ytdlp::choose(&ytdlp::info(&url)?, self.opts.source_height.max(self.opts.max_height))?;
+        let choice = ytdlp::choose(&ytdlp::info(&url)?, self.opts.source_height.max(self.opts.max_height), &self.opts.audio_languages)?;
         eprintln!(
             "{}: video {} ({} {}p{}), audio {}, {:.0} s",
             choice.title,

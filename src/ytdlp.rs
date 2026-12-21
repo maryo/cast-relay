@@ -26,6 +26,8 @@ pub struct Stream {
     /// dubbed ones (format_note "... dubbed-auto", a lower
     /// language_preference) to many videos.
     pub original: bool,
+    /// Its language ("en-US", "cs"; "" when not known).
+    pub language: String,
 }
 
 impl Stream {
@@ -42,6 +44,8 @@ pub struct Choice {
     pub video: Stream,
     /// None when the video stream has the audio as well.
     pub audio: Option<Stream>,
+    /// Audio tracks in other languages, after the original (see choose).
+    pub extra_audio: Vec<Stream>,
 }
 
 impl Choice {
@@ -73,6 +77,7 @@ fn stream(f: &Value) -> Option<Stream> {
         fps: n("fps"),
         kbps: if n("tbr") > 0.0 { n("tbr") } else { n("vbr") + n("abr") },
         protocol: s("protocol"),
+        language: s("language"),
         original: {
             let note = s("format_note").to_lowercase();
             f.get("language_preference").and_then(Value::as_i64).is_some_and(|p| p >= 10)
@@ -110,7 +115,11 @@ fn preference(protocol: &str) -> u8 {
 /// up to `max_height` and the best AAC audio; else the best video up to
 /// `max_height` in another codec (transcoded anyway); else a stream with
 /// both.
-pub fn choose(info: &Value, max_height: u32) -> anyhow::Result<Choice> {
+///
+/// `languages` (ISO 639-1, "cs") add audio tracks in those languages after
+/// the original one, when the video has them (YouTube's dubs) and the
+/// original isn't in that language.
+pub fn choose(info: &Value, max_height: u32, languages: &[String]) -> anyhow::Result<Choice> {
     let formats = info.get("formats").and_then(Value::as_array).context("yt-dlp gave no formats")?;
     let mut video_only = Vec::new();
     let mut audio_only_ = Vec::new();
@@ -154,6 +163,22 @@ pub fn choose(info: &Value, max_height: u32) -> anyhow::Result<Choice> {
         .or_else(|| best(&audio_only_, |_| true, akey));
     let title = info.get("title").and_then(Value::as_str).unwrap_or("video").to_string();
     let duration = info.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+    let primary = |l: &str| l.split(['-', '_']).next().unwrap_or("").to_lowercase();
+    let mut extra_audio: Vec<Stream> = Vec::new();
+    if let Some(main) = &audio {
+        for lang in languages {
+            let lang = primary(lang);
+            if lang.is_empty() || primary(&main.language) == lang || extra_audio.iter().any(|a| primary(&a.language) == lang) {
+                continue;
+            }
+            let of = |s: &Stream| primary(&s.language) == lang;
+            if let Some(a) = best(&audio_only_, |s| of(s) && aac(s) && !s.format_id.contains("drc"), akey)
+                .or_else(|| best(&audio_only_, |s| of(s), akey))
+            {
+                extra_audio.push(a);
+            }
+        }
+    }
     let (video, audio) = match (video, audio) {
         (Some(v), Some(a)) => (v, Some(a)),
         _ => match best(&both, |s| is_h264(&s.vcodec), quality).or_else(|| best(&both, |_| true, quality)) {
@@ -161,7 +186,10 @@ pub fn choose(info: &Value, max_height: u32) -> anyhow::Result<Choice> {
             None => bail!("no stream up to {max_height}p to play"),
         },
     };
-    Ok(Choice { title, duration, video, audio })
+    if audio.is_none() {
+        extra_audio.clear();
+    }
+    Ok(Choice { title, duration, video, audio, extra_audio })
 }
 
 /// yt-dlp: next to this program, else from PATH.
@@ -215,7 +243,7 @@ mod tests {
 
     #[test]
     fn h264_1080p_and_aac() {
-        let c = choose(&bbb(), 1080).unwrap();
+        let c = choose(&bbb(), 1080, &[]).unwrap();
         assert_eq!(c.video.format_id, "312"); // HLS, not the direct 299
         assert!(c.video.vcodec.starts_with("avc1"));
         assert_eq!(c.video.height, 1080);
@@ -225,7 +253,7 @@ mod tests {
 
     #[test]
     fn higher_source_in_another_codec() {
-        let c = choose(&bbb(), 1440).unwrap();
+        let c = choose(&bbb(), 1440, &[]).unwrap();
         assert_eq!(c.video.height, 1440);
         assert_eq!(c.video.format_id, "623"); // VP9 HLS
     }
@@ -238,13 +266,13 @@ mod tests {
             {"format_id": "233-17", "vcodec": "none", "acodec": null, "language": "en-US", "language_preference": 10, "format_note": "American English - original (original)", "protocol": "m3u8_native", "url": "en-low"},
             {"format_id": "234-17", "vcodec": "none", "acodec": null, "language": "en-US", "language_preference": 10, "format_note": "American English - original (original)", "protocol": "m3u8_native", "url": "en"},
         ]});
-        let c = choose(&info, 1440).unwrap();
+        let c = choose(&info, 1440, &[]).unwrap();
         assert_eq!(c.audio.unwrap().format_id, "234-17");
     }
 
     #[test]
     fn lower_height() {
-        let c = choose(&bbb(), 720).unwrap();
+        let c = choose(&bbb(), 720, &[]).unwrap();
         assert_eq!(c.video.height, 720);
         assert!(c.video.vcodec.starts_with("avc1"));
     }
@@ -253,7 +281,7 @@ mod tests {
     fn other_codec_when_no_h264() {
         let mut info = bbb();
         info["formats"].as_array_mut().unwrap().retain(|f| !f["vcodec"].as_str().unwrap_or("").starts_with("avc1"));
-        let c = choose(&info, 1080).unwrap();
+        let c = choose(&info, 1080, &[]).unwrap();
         assert_eq!(c.video.height, 1080);
         assert!(!c.video.vcodec.starts_with("avc1"));
     }
@@ -264,7 +292,7 @@ mod tests {
             {"format_id": "hls-720", "vcodec": "avc1.4d401f", "acodec": "mp4a.40.2", "height": 720, "protocol": "m3u8_native", "url": "u1"},
             {"format_id": "http-1080", "vcodec": "avc1.640028", "acodec": "mp4a.40.2", "height": 1080, "protocol": "https", "url": "u2"},
         ]});
-        let c = choose(&info, 1080).unwrap();
+        let c = choose(&info, 1080, &[]).unwrap();
         assert_eq!(c.video.format_id, "hls-720"); // HLS first, even lower
         assert!(c.audio.is_none());
     }

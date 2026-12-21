@@ -38,6 +38,10 @@ pub struct Config {
     /// ones, else their translation); none when empty. The phone's choice
     /// overrides it.
     pub preferred_subtitle_languages: Vec<String>,
+    /// YouTube's automatic subtitles (recognized speech) when no wanted
+    /// language has the video's own: often wrong, with sound notes
+    /// ("[music]"). A phone can still choose them.
+    pub automatic_subtitles: bool,
     /// Subtitles burnt into the picture; else given to the renderer as a
     /// file (Samsung TVs show one, switched on and off on their remote).
     pub burn_in_subtitles: bool,
@@ -60,6 +64,7 @@ impl Default for Config {
             prefer_original_audio: true,
             preferred_audio_languages: Vec::new(),
             preferred_subtitle_languages: Vec::new(),
+            automatic_subtitles: false,
             burn_in_subtitles: false,
             burn_in_text_size: 0.0,
             port: 18100,

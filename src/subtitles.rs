@@ -73,16 +73,17 @@ pub fn tracks(info: &Value) -> Vec<Track> {
 /// own subtitles, else YouTube's recognized speech in the language. Not its
 /// machine translations: YouTube refuses them without a JavaScript runtime
 /// (429 Too Many Requests, always, while the rest come).
-pub fn pick(tracks: &[Track], languages: &[String]) -> Option<Track> {
-    for lang in languages {
-        let lang = primary(lang);
-        let of = |t: &&Track| t.language() == lang && !t.translated();
-        let found = tracks.iter().filter(of).find(|t| !t.auto).or_else(|| tracks.iter().filter(of).find(|t| t.auto));
-        if let Some(t) = found {
-            return Some(t.clone());
-        }
-    }
-    None
+///
+/// `automatic`: the recognized speech too, when no wanted language has the
+/// video's own subtitles (they are those first, in any wanted language).
+pub fn pick(tracks: &[Track], languages: &[String], automatic: bool) -> Option<Track> {
+    let find = |auto: bool| {
+        languages.iter().find_map(|lang| {
+            let lang = primary(lang);
+            tracks.iter().find(|t| t.language() == lang && t.auto == auto && !t.translated()).cloned()
+        })
+    };
+    find(false).or_else(|| automatic.then(|| find(true)).flatten())
 }
 
 /// The track a phone chose (its languageCode, and vssId: "a.en" automatic,
@@ -97,7 +98,7 @@ pub fn chosen(tracks: &[Track], code: &str, vss_id: &str) -> Option<Track> {
         .find(|t| t.code == code && t.auto == auto)
         .or_else(|| tracks.iter().find(|t| t.code == code))
         .cloned()
-        .or_else(|| pick(tracks, &[code.to_string()]))
+        .or_else(|| pick(tracks, &[code.to_string()], true))
 }
 
 /// A cue of SubRip.
@@ -197,10 +198,14 @@ mod tests {
         let all = [t("en", false), t("en-orig", true), t("en", true), t("cs", true)];
         let langs = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // Czech only as a translation, which YouTube refuses: English
-        assert_eq!(pick(&all, &langs(&["cze", "en"])), Some(t("en", false)));
-        assert_eq!(pick(&all, &langs(&["en"])), Some(t("en", false))); // the video's own
-        assert_eq!(pick(&[t("en-orig", true), t("en", true)], &langs(&["en"])), Some(t("en-orig", true)));
-        assert_eq!(pick(&all, &langs(&["de"])), None);
+        assert_eq!(pick(&all, &langs(&["cze", "en"]), true), Some(t("en", false)));
+        assert_eq!(pick(&all, &langs(&["en"]), false), Some(t("en", false))); // the video's own
+        let asr = [t("en-orig", true), t("en", true)];
+        assert_eq!(pick(&asr, &langs(&["en"]), true), Some(t("en-orig", true)));
+        assert_eq!(pick(&asr, &langs(&["en"]), false), None); // no automatic ones by default
+        // the video's own in a later language before automatic ones in an earlier one
+        assert_eq!(pick(&[t("cs-orig", true), t("en", false)], &langs(&["cs", "en"]), true), Some(t("en", false)));
+        assert_eq!(pick(&all, &langs(&["de"]), true), None);
         assert_eq!(chosen(&all, "en", "a.en"), Some(t("en", true)));
         assert_eq!(chosen(&all, "en", ".en"), Some(t("en", false)));
         assert_eq!(chosen(&all, "", ""), None);

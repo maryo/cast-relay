@@ -57,6 +57,10 @@ struct Settings {
     /// preferred_subtitle_languages).
     #[arg(long, value_delimiter = ',')]
     subtitle_languages: Option<Vec<String>>,
+    /// YouTube's automatic subtitles when the video has none of its own
+    /// (config: automatic_subtitles).
+    #[arg(long)]
+    automatic_subtitles: Option<bool>,
     /// Burn the subtitles into the picture (config: burn_in_subtitles).
     #[arg(long)]
     burn_in_subtitles: Option<bool>,
@@ -77,6 +81,7 @@ impl Settings {
         if let Some(v) = self.audio_languages { c.preferred_audio_languages = v; }
         if let Some(v) = self.subtitle_languages { c.preferred_subtitle_languages = v; }
         if let Some(v) = self.burn_in_subtitles { c.burn_in_subtitles = v; }
+        if let Some(v) = self.automatic_subtitles { c.automatic_subtitles = v; }
         if let Some(v) = self.port { c.port = v; }
         if let Some(v) = self.ffmpeg { c.ffmpeg = v; }
         c

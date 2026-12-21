@@ -37,7 +37,7 @@ pub struct Options {
 pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
     let info = ytdlp::info(url)?;
     let choice = ytdlp::choose(&info, c.source_height.max(c.max_height), &c.preferred_audio_languages, c.prefer_original_audio)?;
-    let subtitle = crate::subtitles::pick(&choice.subtitles, &c.preferred_subtitle_languages);
+    let subtitle = crate::subtitles::pick(&choice.subtitles, &c.preferred_subtitle_languages, c.automatic_subtitles);
     eprintln!(
         "{}: video {} ({} {}p{}), audio {}{}, subtitles {}, {:.0} s",
         choice.title,

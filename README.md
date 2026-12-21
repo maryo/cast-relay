@@ -7,8 +7,8 @@ plays (H.264, AC-3).
 
 ## Why
 
-Older smart TVs still have a YouTube app, but a limited one: on an older
-Samsung (UE55H6200, 2014) it offers 720p at most, though the TV's screen
+Some older smart TVs still have a YouTube app, but a limited one: on an
+older Samsung (UE55H6200, 2014) it offers 720p at most, though the TV's screen
 is Full HD and its player plays Full HD videos. That player still plays
 what it is sent over DLNA, in full quality. Cast Relay takes the
 video from YouTube in the quality chosen and sends it to the TV that way,

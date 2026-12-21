@@ -149,8 +149,9 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
     let ip = r.ip().context("the renderer's address")?;
     let stream_url = server.url_for(ip)?;
     let title = item.choice.title.clone();
+    let (duration, size) = (item.choice.duration, item.size);
     server.set(item);
-    let meta = didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES);
+    let meta = didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size));
     r.set_uri(agent, &stream_url, &meta).context("SetAVTransportURI")?;
     r.play(agent).context("Play")?;
     eprintln!("playing {stream_url} on {r}");
@@ -195,7 +196,7 @@ fn main() -> anyhow::Result<()> {
         Command::Play { renderer, title, mime, url } => {
             let r = renderer::find(&agent, &renderer)?;
             let mime = mime.unwrap_or_else(|| didl::mime_for(&url).to_string());
-            let meta = didl::video_item(&title, &url, &mime, "*");
+            let meta = didl::video_item(&title, &url, &mime, "*", None, None);
             r.set_uri(&agent, &url, &meta).context("SetAVTransportURI")?;
             r.play(&agent).context("Play")?;
             println!("playing on {r}");

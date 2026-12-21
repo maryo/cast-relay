@@ -231,6 +231,7 @@ impl Ctx {
         let duration = choice.duration;
         let title = choice.title.clone();
         let item = Item::new(choice);
+        let size = item.size;
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
         self.server.set(item.clone());
         let stream_url = self.server.url_for(self.renderer_ip)?;
@@ -243,7 +244,7 @@ impl Ctx {
                 p.stream_url = stream_url.clone();
             }
         }
-        let meta = crate::didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES);
+        let meta = crate::didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size));
         self.renderer.set_uri(&self.agent, &stream_url, &meta).context("SetAVTransportURI")?;
         self.renderer.play(&self.agent).context("Play")?;
         Ok(())

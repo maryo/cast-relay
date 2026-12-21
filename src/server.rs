@@ -101,11 +101,23 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         );
         return;
     }
-    if item.is_end(start) {
-        eprintln!("{remote} {} (the end: null packets)", range.as_deref().unwrap_or("all"));
-        let r = Response::new(status.into(), headers, stream::NullPackets::new(length), Some(length as usize), None)
-            .with_chunked_threshold(usize::MAX);
-        let _ = req.respond(r);
+    if start >= item.end_start() {
+        // the end, transcoded once for all the reads of it
+        match item.end_bytes(ffmpeg) {
+            Ok(b) => {
+                let from = (start - item.end_start()) as usize;
+                let slice = b.get(from..from + length as usize).map(|s| s.to_vec()).unwrap_or_default();
+                eprintln!("{remote} {} (the end, kept)", range.as_deref().unwrap_or("all"));
+                let n = slice.len();
+                let r = Response::new(status.into(), headers, io::Cursor::new(slice), Some(n), None)
+                    .with_chunked_threshold(usize::MAX);
+                let _ = req.respond(r);
+            }
+            Err(e) => {
+                eprintln!("the end: {e}");
+                let _ = req.respond(Response::empty(500));
+            }
+        }
         return;
     }
     let at = stream::time_at(item.rate, start);

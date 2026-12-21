@@ -64,6 +64,8 @@ pub struct Item {
     /// The streams' local copies, once downloaded (see cache).
     pub local_video: Local,
     pub local_audio: Local,
+    /// The stream's end, transcoded once (see end_bytes).
+    end: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
 }
 
 impl Item {
@@ -75,17 +77,33 @@ impl Item {
         }
     }
 
-    /// Whether a range from `offset` is only a renderer looking at the end
-    /// (TVs read the last bytes when they start a video): the last two
-    /// seconds, served as null packets without opening the source.
-    pub fn is_end(&self, offset: u64) -> bool {
-        time_at(self.rate, offset).as_secs_f64() >= self.choice.duration - 2.0
+    /// Where the stream's end starts: its last two seconds.
+    pub fn end_start(&self) -> u64 {
+        let len = (self.rate * 2 / 8) / TS_PACKET * TS_PACKET;
+        self.size.saturating_sub(len)
+    }
+
+    /// The stream's end, from end_start: transcoded once and kept, since
+    /// renderers read it several times when they start a video (to find
+    /// its duration), and each read would open the source again.
+    pub fn end_bytes(&self, ffmpeg: &str) -> io::Result<Arc<Vec<u8>>> {
+        let mut end = self.end.lock().unwrap(); // others wait for the first
+        if let Some(b) = end.as_ref() {
+            return Ok(b.clone());
+        }
+        let from = self.end_start();
+        let mut r = RangeReader::start(ffmpeg, self, from, self.size - from)?;
+        let mut v = Vec::with_capacity((self.size - from) as usize);
+        r.read_to_end(&mut v)?;
+        let b = Arc::new(v);
+        *end = Some(b.clone());
+        Ok(b)
     }
 
     pub fn new(choice: Choice) -> Item {
         let rate = mux_rate(choice.kbps());
         let size = size(rate, choice.duration);
-        Item { choice, rate, size, local_video: Local::default(), local_audio: Local::default() }
+        Item { choice, rate, size, local_video: Local::default(), local_audio: Local::default(), end: Arc::default() }
     }
 }
 
@@ -215,31 +233,6 @@ impl Read for RangeReader {
     }
 }
 
-/// `n` bytes of MPEG-TS null packets.
-pub struct NullPackets {
-    left: u64,
-    at: u64,
-}
-
-impl NullPackets {
-    pub fn new(n: u64) -> NullPackets {
-        NullPackets { left: n, at: 0 }
-    }
-}
-
-impl Read for NullPackets {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = buf.len().min(self.left as usize);
-        for (i, b) in buf[..n].iter_mut().enumerate() {
-            let p = ((self.at + i as u64) % TS_PACKET) as usize;
-            *b = if p < 4 { NULL_PACKET[p] } else { 0xFF };
-        }
-        self.at += n as u64;
-        self.left -= n as u64;
-        Ok(n)
-    }
-}
-
 impl Drop for RangeReader {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -292,6 +285,7 @@ mod tests {
             size: 0,
             local_video: Local::default(),
             local_audio: Local::default(),
+            end: Arc::default(),
         };
         let shell = if cfg!(windows) { "cmd" } else { "true" };
         let mut r = RangeReader::start(shell, &item, 0, 2 * TS_PACKET).unwrap();

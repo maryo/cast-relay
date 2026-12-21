@@ -233,6 +233,43 @@ fn own_window() -> windows::Win32::Foundation::HWND {
     owner
 }
 
+/// Settings changed and not saved: closing asks first (the window's own
+/// close is held back, the window asks; see watch_closing).
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// Closing let through (asked, or nothing to ask).
+static MAY_CLOSE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The window's messages, for the hook on closing (on the UI thread).
+    static ASK_CLOSE: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Windows' WM_CLOSE held back while settings are unsaved: the window asks
+/// whether to save them (windows-reactor has no closing event of its own).
+fn watch_closing(ask: Box<dyn Fn()>) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+        if msg == WM_CLOSE && UNSAVED.load(Ordering::Relaxed) && !MAY_CLOSE.load(Ordering::Relaxed) {
+            ASK_CLOSE.with(|a| {
+                if let Some(ask) = a.borrow().as_ref() {
+                    ask();
+                }
+            });
+            return LRESULT(0);
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+    ASK_CLOSE.with(|a| *a.borrow_mut() = Some(ask));
+    let hwnd = own_window();
+    if !hwnd.is_invalid() {
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(proc), 1, 0);
+        }
+    }
+}
+
 /// The system's dialog to pick ffmpeg.exe; None when cancelled.
 fn pick_program(title: &str, start: Option<&std::path::Path>) -> Option<PathBuf> {
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -316,6 +353,10 @@ enum Msg {
     LogLevel(Option<usize>),
     Save,
     Saved(Result<(), String>),
+    Revert,
+    /// Closing with settings unsaved: asked; answered.
+    CloseAsked,
+    CloseAnswered(ContentDialogResult),
     FirewallState(Result<service::Firewall, String>),
     /// The networks the computer is on: routers, names.
     Networks(Vec<(String, String)>),
@@ -373,6 +414,11 @@ struct MainWindow {
     /// while being found out.
     networks: Option<Vec<(String, String)>>,
     networks_task: Option<ComponentTask>,
+    /// The hook on closing set (once the window is up); asking whether to
+    /// save; closing once saved.
+    watching_close: bool,
+    asking_close: bool,
+    close_after_save: bool,
 }
 
 /// The languages offered that aren't in the list whose names have the
@@ -564,6 +610,9 @@ impl Component for MainWindow {
             firewall_busy: false,
             networks: None,
             networks_task: None,
+            watching_close: false,
+            asking_close: false,
+            close_after_save: false,
         };
         // the service's state first: it says which settings to edit
         let state = service::state().ok();
@@ -708,7 +757,37 @@ impl Component for MainWindow {
                 _ => {}
             },
             Msg::DragEnd => self.dragging = None,
-            Msg::Width(w) => self.width = w,
+            Msg::Width(w) => {
+                self.width = w;
+                // the window is up: closing watched
+                if !self.watching_close {
+                    self.watching_close = true;
+                    let sender = context.sender();
+                    watch_closing(Box::new(move || {
+                        let _ = sender.send(Msg::CloseAsked);
+                    }));
+                }
+            }
+            Msg::Revert => {
+                let path = self.path.clone();
+                self.load(path);
+                self.language_typed = [String::new(), String::new()];
+            }
+            Msg::CloseAsked => self.asking_close = true,
+            Msg::CloseAnswered(answer) => {
+                self.asking_close = false;
+                match answer {
+                    ContentDialogResult::Primary => {
+                        self.close_after_save = true;
+                        self.update(Msg::Save, context);
+                    }
+                    ContentDialogResult::Secondary => {
+                        MAY_CLOSE.store(true, Ordering::Relaxed);
+                        let _ = context.close_window();
+                    }
+                    _ => {}
+                }
+            }
             Msg::RemoveLanguage(which, code) => {
                 let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
                 list.retain(|c| *c != code);
@@ -773,9 +852,14 @@ impl Component for MainWindow {
                     Ok(()) => {
                         let path = self.path.clone();
                         self.load(path);
+                        if self.close_after_save {
+                            MAY_CLOSE.store(true, Ordering::Relaxed);
+                            let _ = context.close_window();
+                        }
                     }
                     Err(e) => self.error = Some(e),
                 }
+                self.close_after_save = false;
                 self.state = service::state().ok();
             }
             Msg::CloseError => self.error = None,
@@ -823,6 +907,7 @@ impl Component for MainWindow {
     }
 
     fn view(&self, _input: &Input, context: &mut ViewContext<Self>) -> View {
+        UNSAVED.store(self.changed(), Ordering::Relaxed);
         context.on_window_size(context.callback(|s: WindowSize| Msg::Width(s.width)));
         context.window_visuals(WindowVisuals::new().backdrop(SystemBackdrop::Mica).theme(theme()));
         context.window_title("Cast Relay");
@@ -856,6 +941,17 @@ impl Component for MainWindow {
         let content = Border::new().grid_row(1).content(content);
         let content: View = match self.firewall_dialog {
             Some(picked) => content.content_dialog(self.firewall_view(picked, context)),
+            None if self.asking_close => content.content_dialog(
+                ContentDialog::new()
+                    .is_open(true)
+                    .title(tr("Uložit změny?", "Save the changes?"))
+                    .content(TextBlock::new().text(tr("Nastavení se změnilo a není uložené.", "The settings changed and aren't saved.")).text_wrapping(TextWrapping::Wrap))
+                    .primary_button_text(tr("Uložit", "Save"))
+                    .secondary_button_text(tr("Neukládat", "Don't save"))
+                    .close_button_text(tr("Zrušit", "Cancel"))
+                    .default_button(ContentDialogButton::Primary)
+                    .on_closed(context.callback(Msg::CloseAnswered)),
+            ),
             None => content.into(),
         };
         Grid::new().rows([GridLength::Auto, GridLength::STAR]).children((title_bar, content)).into()
@@ -1203,6 +1299,8 @@ impl MainWindow {
         let add: View = AutoSuggestBox::new()
             .width(170.0)
             .placeholder_text(tr("Přidat jazyk…", "Add a language…"))
+            // a search box, not a button: a magnifier in it
+            .query_icon(Icon::symbol(Symbol::Find))
             .text(typed.as_str())
             .items_source(suggestions(list, typed))
             .on_text_changed(context.callback(move |t: Rc<str>| Msg::LanguageTyped(which, t.to_string())))
@@ -1592,8 +1690,8 @@ impl MainWindow {
     fn save_bar(&self, context: &ViewContext<Self>) -> View {
         let restart = self.state == Some(State::Running) && self.path == service::config_path();
         Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(12.0)
+            .columns([GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(8.0)
             .children((
                 TextBlock::new()
                     .text(self.path.display().to_string())
@@ -1604,6 +1702,12 @@ impl MainWindow {
                     .tip(tr("Soubor s nastavením", "The settings file")),
                 Button::new()
                     .grid_column(1)
+                    .content(tr("Vrátit změny", "Revert"))
+                    .is_enabled(self.busy.is_none() && self.changed())
+                    .on_click(context.callback(|()| Msg::Revert))
+                    .tip(tr("Vrátit nastavení na uložené", "Back to the settings saved")),
+                Button::new()
+                    .grid_column(2)
                     .style(ButtonStyle::Accent)
                     .content(if restart { tr("Uložit a restartovat službu", "Save and restart the service") } else { tr("Uložit", "Save") })
                     .is_enabled(self.busy.is_none() && self.changed())

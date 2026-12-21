@@ -298,7 +298,12 @@ enum Msg {
     OriginalAudio(bool),
     LanguageTyped(Which, String),
     LanguageChosen(Which, String),
-    MoveLanguage(Which, usize),
+    /// A language's chip pressed (dragging starts), another entered while
+    /// so (it takes that place), the button let go.
+    ChipPressed(Which, usize),
+    ChipEntered(Which, usize, bool),
+    DragEnd,
+    Width(f64),
     RemoveLanguage(Which, String),
     AutomaticSubtitles(bool),
     Container(Option<usize>),
@@ -343,6 +348,10 @@ struct MainWindow {
     subtitle_languages: Vec<String>,
     /// What is typed to add a language, audio's and subtitles'.
     language_typed: [String; 2],
+    /// A language's chip being dragged: its list and place.
+    dragging: Option<(Which, usize)>,
+    /// The window's width (the chips wrap by it).
+    width: f64,
     port: String,
     devices: Vec<Device>,
     search_task: Option<ComponentTask>,
@@ -458,22 +467,26 @@ impl MainWindow {
         // another network (a VPN's)
         let set: Option<std::net::IpAddr> = self.config.device.trim().parse().ok();
         self.search_task = Some(context.spawn_background(move |_| {
-            let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
-            let mut found = Vec::new();
-            let mut locations = crate::renderer::search(None, Duration::from_secs(3)).unwrap_or_default();
-            if let Some(ip) = set {
-                locations.extend(crate::renderer::search(Some(ip), Duration::from_secs(2)).unwrap_or_default());
-            }
-            {
-                for l in locations {
-                    if let Ok(r) = crate::renderer::Renderer::fetch(&agent, &l) {
-                        let ip = r.ip().map(|i| i.to_string()).unwrap_or_default();
-                        if !found.iter().any(|d: &Device| d.udn == r.udn) {
-                            found.push(Device { label: format!("{} ({ip})", r.friendly_name), ip, udn: r.udn.clone() });
-                        }
-                    }
+            let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build();
+            // to all and to the set one at once; then every description at once
+            let (mut locations, direct) = std::thread::scope(|scope| {
+                let direct = set.map(|ip| scope.spawn(move || crate::renderer::search(Some(ip), Duration::from_millis(1500)).unwrap_or_default()));
+                let all = crate::renderer::search(None, Duration::from_secs(2)).unwrap_or_default();
+                (all, direct.map(|d| d.join().unwrap_or_default()).unwrap_or_default())
+            });
+            locations.extend(direct);
+            let fetched: Vec<crate::renderer::Renderer> = std::thread::scope(|scope| {
+                let jobs: Vec<_> = locations.iter().map(|l| scope.spawn(|| crate::renderer::Renderer::fetch(&agent, l).ok())).collect();
+                jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
+            });
+            let mut found: Vec<Device> = Vec::new();
+            for r in fetched {
+                let ip = r.ip().map(|i| i.to_string()).unwrap_or_default();
+                if !found.iter().any(|d| d.udn == r.udn) {
+                    found.push(Device { label: format!("{} ({ip})", r.friendly_name), ip, udn: r.udn.clone() });
                 }
             }
+            found.sort_by(|a, b| a.label.cmp(&b.label));
             Msg::Devices(found)
         }));
     }
@@ -484,8 +497,16 @@ impl MainWindow {
         let mut items: Vec<String> = self.devices.iter().map(|d| d.label.clone()).collect();
         let current = self.config.device.trim();
         let mut selected = self.devices.iter().position(|d| d.ip == current || d.udn.eq_ignore_ascii_case(current));
+        // the one set, not found (yet): said so, not by its UDN
         if selected.is_none() && !current.is_empty() {
-            items.insert(0, current.to_string());
+            let shown = if self.search_task.is_some() && self.devices.is_empty() {
+                tr("Hledám zařízení…", "Looking for the device…").to_string()
+            } else if current.starts_with("uuid:") {
+                tr("Nastavené zařízení nebylo nalezeno", "The device set wasn't found").to_string()
+            } else {
+                format!("{current} ({})", tr("nenalezeno", "not found"))
+            };
+            items.insert(0, shown);
             selected = Some(0);
         }
         (items, selected)
@@ -527,6 +548,8 @@ impl Component for MainWindow {
             audio_languages: Vec::new(),
             subtitle_languages: Vec::new(),
             language_typed: [String::new(), String::new()],
+            dragging: None,
+            width: 800.0,
             port: String::new(),
             devices: Vec::new(),
             search_task: None,
@@ -604,10 +627,8 @@ impl Component for MainWindow {
                     self.check_firewall(context);
                 }
             }
-            Msg::Search => {
-                self.devices.clear();
-                self.search(context);
-            }
+            // the list kept while looking again (a ring in it says so)
+            Msg::Search => self.search(context),
             Msg::Devices(d) => {
                 self.devices = d;
                 self.search_task = None;
@@ -672,12 +693,22 @@ impl Component for MainWindow {
                 }
                 self.language_typed[which as usize].clear();
             }
-            Msg::MoveLanguage(which, i) => {
-                let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
-                if i > 0 && i < list.len() {
-                    list.swap(i - 1, i);
+            Msg::ChipPressed(which, i) => self.dragging = Some((which, i)),
+            Msg::ChipEntered(which, j, pressed) => match self.dragging {
+                // still pressed over another chip of its list: moved there
+                Some((w, i)) if w == which && pressed && i != j => {
+                    let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
+                    if i < list.len() && j < list.len() {
+                        let code = list.remove(i);
+                        list.insert(j, code);
+                        self.dragging = Some((which, j));
+                    }
                 }
-            }
+                Some(_) if !pressed => self.dragging = None,
+                _ => {}
+            },
+            Msg::DragEnd => self.dragging = None,
+            Msg::Width(w) => self.width = w,
             Msg::RemoveLanguage(which, code) => {
                 let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
                 list.retain(|c| *c != code);
@@ -792,6 +823,7 @@ impl Component for MainWindow {
     }
 
     fn view(&self, _input: &Input, context: &mut ViewContext<Self>) -> View {
+        context.on_window_size(context.callback(|s: WindowSize| Msg::Width(s.width)));
         context.window_visuals(WindowVisuals::new().backdrop(SystemBackdrop::Mica).theme(theme()));
         context.window_title("Cast Relay");
         // the title bar with the program's icon (the taskbar takes it from the program itself)
@@ -1131,58 +1163,67 @@ impl MainWindow {
     /// The languages of a list, each removable, and a list to add one more.
     fn language_picker(&self, which: Which, context: &ViewContext<Self>) -> View {
         let list = if which == Which::Audio { &self.audio_languages } else { &self.subtitle_languages };
-        let small = |glyph: &str| FontIcon::new().glyph(glyph).font_size(10.0);
-        // the languages in order (the first wanted first): ‹ moves one
-        // earlier, ✕ removes it
-        let mut parts: Vec<View> = list
+        // the languages in order (the first wanted first): dragged to
+        // change it (pressed, then over another one's place), ✕ removes one
+        let chips: Vec<(f64, View)> = list
             .iter()
             .enumerate()
-            .map(|(i, code)| -> View {
+            .map(|(i, code)| {
                 let c = code.clone();
-                let mut chip: Vec<View> = Vec::new();
-                if i > 0 {
-                    chip.push(
+                let name = language_name(code);
+                let dragged = self.dragging == Some((which, i));
+                // its width, about: the name's letters, the margins and ✕
+                let width = name.chars().count() as f64 * 7.4 + 46.0;
+                // as high as the box to add one: every line alike
+                let chip: View = Border::new()
+                    .height(32.0)
+                    .background(ThemeBrush::CardBackground)
+                    .border_brush(if dragged { ThemeBrush::Accent } else { ThemeBrush::CardStroke })
+                    .border_thickness(Thickness::uniform(if dragged { 2.0 } else { 1.0 }))
+                    .corner_radius(4.0)
+                    .padding(Thickness::new(if dragged { 9.0 } else { 10.0 }, if dragged { 0.0 } else { 1.0 }, 2.0, if dragged { 0.0 } else { 1.0 }))
+                    .on_pointer_pressed(context.callback(move |_: PointerEventInfo| Msg::ChipPressed(which, i)))
+                    .on_pointer_entered(context.callback(move |p: PointerEventInfo| Msg::ChipEntered(which, i, p.is_left_button_pressed)))
+                    .on_pointer_released(context.callback(|_: PointerEventInfo| Msg::DragEnd))
+                    .content(StackPanel::new().orientation(Orientation::Horizontal).children((
+                        TextBlock::new().text(name).vertical_alignment(VerticalAlignment::Center).margin(Thickness::new(0.0, 0.0, 2.0, 0.0)),
                         Button::new()
                             .style(ButtonStyle::Subtle)
                             .padding(Thickness::new(5.0, 4.0, 5.0, 4.0))
-                            .content(small("\u{E76B}"))
-                            .on_click(context.callback(move |()| Msg::MoveLanguage(which, i)))
-                            .tip(tr("Dřív (má přednost)", "Earlier (comes first)"))
-                            .into(),
-                    );
-                }
-                chip.push(TextBlock::new().text(language_name(code)).vertical_alignment(VerticalAlignment::Center).margin(Thickness::new(if i > 0 { 2.0 } else { 10.0 }, 0.0, 2.0, 0.0)).into());
-                chip.push(
-                    Button::new()
-                        .style(ButtonStyle::Subtle)
-                        .padding(Thickness::new(5.0, 4.0, 5.0, 4.0))
-                        .content(small("\u{E711}"))
-                        .on_click(context.callback(move |()| Msg::RemoveLanguage(which, c.clone())))
-                        .tip(tr("Odebrat", "Remove"))
-                        .into(),
-                );
-                Border::new()
-                    .background(ThemeBrush::CardBackground)
-                    .border_brush(ThemeBrush::CardStroke)
-                    .border_thickness(Thickness::uniform(1.0))
-                    .corner_radius(4.0)
-                    .padding(Thickness::new(2.0, 1.0, 2.0, 1.0))
-                    .content(StackPanel::new().orientation(Orientation::Horizontal).children(chip))
-                    .into()
+                            .content(FontIcon::new().glyph("\u{E711}").font_size(10.0))
+                            .on_click(context.callback(move |()| Msg::RemoveLanguage(which, c.clone())))
+                            .tip(tr("Odebrat", "Remove")),
+                    )))
+                    .tip(tr("Přetažením změníte pořadí (první má přednost)", "Drag to change the order (the first comes first)"))
+                    .into();
+                (width, chip)
             })
             .collect();
         let typed = &self.language_typed[which as usize];
-        parts.push(
-            AutoSuggestBox::new()
-                .width(170.0)
-                .placeholder_text(tr("Přidat jazyk…", "Add a language…"))
-                .text(typed.as_str())
-                .items_source(suggestions(list, typed))
-                .on_text_changed(context.callback(move |t: Rc<str>| Msg::LanguageTyped(which, t.to_string())))
-                .on_suggestion_chosen(context.callback(move |t: Rc<str>| Msg::LanguageChosen(which, t.to_string())))
-                .into(),
-        );
-        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(parts).into()
+        let add: View = AutoSuggestBox::new()
+            .width(170.0)
+            .placeholder_text(tr("Přidat jazyk…", "Add a language…"))
+            .text(typed.as_str())
+            .items_source(suggestions(list, typed))
+            .on_text_changed(context.callback(move |t: Rc<str>| Msg::LanguageTyped(which, t.to_string())))
+            .on_suggestion_chosen(context.callback(move |t: Rc<str>| Msg::LanguageChosen(which, t.to_string())))
+            .into();
+        // lines as wide as the column (the window's less the names and margins)
+        let room = (self.width - 290.0).max(200.0);
+        let mut lines: Vec<Vec<View>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for (w, chip) in chips.into_iter().chain(std::iter::once((170.0, add))) {
+            if used > 0.0 && used + w > room {
+                lines.push(Vec::new());
+                used = 0.0;
+            }
+            used += w + 8.0;
+            lines.last_mut().unwrap().push(chip);
+        }
+        StackPanel::new()
+            .spacing(6.0)
+            .children(lines.into_iter().map(|l| -> View { StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(l).into() }).collect::<Vec<View>>())
+            .into()
     }
 
     fn error_bar(&self, context: &ViewContext<Self>) -> View {
@@ -1247,6 +1288,24 @@ impl MainWindow {
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(8.0)
                 .children((
+                    // looking: the box as it was, a ring in place of its arrow
+                    {
+                    let picker: View = if searching {
+                        let (items, sel) = self.device_items();
+                        let shown = sel.and_then(|i| items.get(i).cloned()).unwrap_or_else(|| tr("Hledám zařízení…", "Looking for devices…").to_string());
+                        Border::new()
+                            .border_brush(ThemeBrush::CardStroke)
+                            .border_thickness(Thickness::uniform(1.0))
+                            .corner_radius(4.0)
+                            .background(ThemeBrush::CardBackground)
+                            .min_height(32.0)
+                            .padding(Thickness::new(11.0, 0.0, 11.0, 0.0))
+                            .content(Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
+                                TextBlock::new().text(shown).opacity(0.6).vertical_alignment(VerticalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis),
+                                ProgressRing::new().grid_column(1).is_active(true).width(16.0).height(16.0).vertical_alignment(VerticalAlignment::Center),
+                            )))
+                            .into()
+                    } else {
                     ComboBox::new()
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .items_source(device_items)
@@ -1255,11 +1314,15 @@ impl MainWindow {
                         .on_selection_changed(context.callback(Msg::Device))
                         .tip(wrap(
                             tr(
-                                "Zařízení (DLNA přehrávač, třeba televize), na kterém se casty přehrávají. Musí být zapnuté, aby se našlo.",
-                                "The device (a DLNA renderer, a TV for example) casts play on. It must be on to be found.",
+                                "Zařízení (DLNA přehrávač, třeba televize), na kterém se videa přehrávají. Musí být zapnuté, aby se našlo.",
+                                "The device (a DLNA renderer, a TV for example) videos play on. It must be on to be found.",
                             ),
                             50,
-                        )),
+                        ))
+                        .into()
+                    };
+                    picker
+                    },
                     Button::new()
                         .grid_column(1)
                         .min_width(RIGHT_BUTTON)
@@ -1329,7 +1392,7 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Další zvukové stopy", "More audio tracks"), 5),
+            heading_top(tr("Další zvukové stopy", "More audio tracks"), 5, 7.0),
             Border::new()
                 .grid_row(5)
                 .grid_column(1)
@@ -1342,7 +1405,7 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Titulky", "Subtitles"), 6),
+            heading_top(tr("Titulky", "Subtitles"), 6, 7.0),
             Border::new()
                 .grid_row(6)
                 .grid_column(1)

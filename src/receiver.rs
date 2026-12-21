@@ -176,6 +176,8 @@ impl Ctx {
                     ("onHasPreviousNextChanged", self.nav()),
                     ("nowPlaying", now_playing_fields(&p)),
                     ("onVolumeChanged", self.volume_fields()),
+                    // playing what YouTube suggests after the queue: not yet
+                    ("onAutoplayModeChanged", json!({"autoplayMode": "UNSUPPORTED"})),
                 ]);
             }
             "getNowPlaying" => self.send(vec![("nowPlaying", now_playing_fields(&self.playing()))]),
@@ -209,6 +211,7 @@ impl Ctx {
                     }
                 }
             }
+            "setAutoplayMode" => self.send(vec![("onAutoplayModeChanged", json!({"autoplayMode": "UNSUPPORTED"}))]),
             "next" => {
                 self.skip(1);
             }

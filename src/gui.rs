@@ -189,9 +189,6 @@ enum Which {
     Subtitles,
 }
 
-/// The width of the service's buttons.
-const SERVICE_BUTTON: f64 = 112.0;
-
 /// The log's last lines shown.
 const LOG_LINES: usize = 400;
 
@@ -542,20 +539,15 @@ impl MainWindow {
     /// The service: its state and what can be done with it.
     fn service_bar(&self, context: &ViewContext<Self>) -> View {
         let button = |text: &'static str, action: &'static str, accent: bool| -> View {
-            // all as wide, whichever are shown
-            let mut b = Button::new()
-                .min_width(SERVICE_BUTTON)
-                .content(text)
-                .is_enabled(self.busy.is_none())
-                .on_click(context.callback(move |()| Msg::Service(action)));
+            let mut b = Button::new().content(text).is_enabled(self.busy.is_none()).on_click(context.callback(move |()| Msg::Service(action)));
             if accent {
                 b = b.style(ButtonStyle::Accent);
             }
             b.into()
         };
-        let (severity, title, text): (InfoBarSeverity, &str, &str) = match (self.busy, self.state) {
+        let (glyph, text): (&str, &str) = match (self.busy, self.state) {
             (Some(a), _) => (
-                InfoBarSeverity::Informational,
+                "",
                 match a {
                     "install" => tr("Instaluji službu…", "Installing the service…"),
                     "uninstall" => tr("Odinstalovávám službu…", "Uninstalling the service…"),
@@ -564,32 +556,33 @@ impl MainWindow {
                     "restart" => tr("Restartuji službu…", "Restarting the service…"),
                     _ => tr("Ukládám…", "Saving…"),
                 },
-                "",
             ),
             (None, Some(State::Running)) => (
-                InfoBarSeverity::Success,
-                tr("Služba běží", "The service is running"),
-                tr("Na zařízení jde posílat videa z YouTube.", "Videos can be sent from YouTube to the device."),
+                "\u{E73E}",
+                tr("Služba běží: na zařízení jde posílat videa z YouTube.", "The service is running: videos can be sent from YouTube to the device."),
             ),
             (None, Some(State::Stopped)) => (
-                InfoBarSeverity::Warning,
-                tr("Služba je zastavená", "The service is stopped"),
-                tr("Videa na zařízení posílat nejde.", "Videos can't be sent to the device."),
+                "\u{E769}",
+                tr("Služba je zastavená: videa na zařízení posílat nejde.", "The service is stopped: videos can't be sent to the device."),
             ),
-            (None, Some(State::Starting)) => (InfoBarSeverity::Informational, tr("Služba se spouští…", "The service is starting…"), ""),
-            (None, Some(State::Stopping)) => (InfoBarSeverity::Informational, tr("Služba se zastavuje…", "The service is stopping…"), ""),
+            (None, Some(State::Starting)) => ("", tr("Služba se spouští…", "The service is starting…")),
+            (None, Some(State::Stopping)) => ("", tr("Služba se zastavuje…", "The service is stopping…")),
             (None, Some(State::NotInstalled)) => (
-                InfoBarSeverity::Informational,
-                tr("Služba není nainstalovaná", "The service is not installed"),
+                "\u{E946}",
                 tr(
-                    "Cast Relay neběží na pozadí, videa na zařízení posílat nejde.",
-                    "Cast Relay doesn't run in the background, videos can't be sent to the device.",
+                    "Služba není nainstalovaná: Cast Relay neběží na pozadí a videa na zařízení posílat nejde.",
+                    "The service is not installed: Cast Relay doesn't run in the background and videos can't be sent to the device.",
                 ),
             ),
-            (None, None) => (InfoBarSeverity::Error, tr("Stav služby se nepodařilo zjistit", "The service's state is unknown"), ""),
+            (None, None) => ("\u{E783}", tr("Stav služby se nepodařilo zjistit.", "The service's state is unknown.")),
+        };
+        let icon: View = if glyph.is_empty() {
+            ProgressRing::new().is_active(true).width(16.0).height(16.0).into()
+        } else {
+            FontIcon::new().glyph(glyph).font_size(16.0).foreground(ThemeBrush::AccentText).into()
         };
         let buttons: Vec<View> = match self.state {
-            _ if self.busy.is_some() => vec![ProgressRing::new().is_active(true).width(20.0).height(20.0).into()],
+            _ if self.busy.is_some() => Vec::new(),
             Some(State::NotInstalled) => vec![button(tr("Nainstalovat", "Install"), "install", true)],
             Some(State::Running) => vec![
                 button(tr("Restartovat", "Restart"), "restart", false),
@@ -599,19 +592,19 @@ impl MainWindow {
             Some(State::Stopped) => vec![button(tr("Spustit", "Start"), "start", true), button(tr("Odinstalovat", "Uninstall"), "uninstall", false)],
             _ => Vec::new(),
         };
-        // the bar, its buttons beside it
-        Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(8.0)
-            .children((
-                InfoBar::new().is_open(true).is_closable(false).severity(severity).title(title).message(text),
-                StackPanel::new()
-                    .grid_column(1)
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .children(buttons),
-            ))
+        // a light blue strip, as Episodist's: the icon, the text (wrapped,
+        // never under the buttons), the buttons in it on the right
+        Border::new()
+            .background(Color::argb(0x26, 0x00, 0x78, 0xD4))
+            .corner_radius(6.0)
+            .padding(Thickness::new(12.0, 6.0, 8.0, 6.0))
+            .content(
+                Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(10.0).children((
+                    Border::new().vertical_alignment(VerticalAlignment::Center).content(icon),
+                    TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+                    StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(8.0).vertical_alignment(VerticalAlignment::Center).children(buttons),
+                )),
+            )
             .tip(wrap(
                 tr(
                     "Služba Windows „Cast Relay“ běží na pozadí od startu počítače, i když toto okno nikdo neotevře. Instalace si řekne o práva správce, přidá výjimku do firewallu a nastavení odtud převezme.",
@@ -675,12 +668,23 @@ impl MainWindow {
                 .vertical_alignment(VerticalAlignment::Center)
                 .into()
         };
-        let height_items = |h: u32| -> (Vec<String>, Option<usize>) {
-            (HEIGHTS.iter().map(|h| format!("{h}p")).collect(), HEIGHTS.iter().position(|x| *x == h))
-        };
         let (device_items, device_selected) = self.device_items();
-        let (max_items, max_sel) = height_items(self.config.max_height);
-        let (src_items, src_sel) = height_items(self.config.source_height);
+        // the device's screen, and the quality downloaded (YouTube's names)
+        let max_items: Vec<String> = HEIGHTS
+            .iter()
+            .map(|h| {
+                let name = match h {
+                    720 => " HD",
+                    1080 => " Full HD",
+                    1440 => " QHD",
+                    _ => " 4K",
+                };
+                format!("{h}p{name} ({} × {h})", h * 16 / 9)
+            })
+            .collect();
+        let max_sel = HEIGHTS.iter().position(|x| *x == self.config.max_height);
+        let src_items: Vec<String> = HEIGHTS.iter().map(|h| if *h == 2160 { "2160p (4K)".to_string() } else { format!("{h}p") }).collect();
+        let src_sel = HEIGHTS.iter().position(|x| *x == self.config.source_height);
         let searching = self.search_task.is_some();
         let rows: Vec<View> = vec![
             heading(tr("Zařízení", "Device"), 0),
@@ -725,14 +729,17 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Rozlišení obrazu", "Picture resolution"), 2),
+            heading(tr("Rozlišení zařízení", "Device resolution"), 2),
             ComboBox::new()
                 .grid_row(2)
                 .grid_column(1)
                 .items_source(max_items)
                 .selected_index(max_sel)
                 .on_selection_changed(context.callback(Msg::MaxHeight))
-                .tip(wrap(tr("Rozlišení videa pro zařízení; vyšší se zmenší.", "The video's resolution for the device; higher ones are scaled down."), 50))
+                .tip(wrap(tr(
+                    "Rozlišení obrazovky zařízení. Video se do něj zmenší se zachovaným poměrem stran: široký film podle šířky, svislé video podle výšky. Menší video se nezvětšuje.",
+                    "The device screen's resolution. The video is scaled down to fit it, its aspect kept: a wide film by its width, an upright video by its height. A smaller video isn't enlarged.",
+                ), 50))
                 .into(),
             heading(tr("Stahovat nejvýš", "Download at most"), 3),
             ComboBox::new()
@@ -743,8 +750,8 @@ impl MainWindow {
                 .on_selection_changed(context.callback(Msg::SourceHeight))
                 .tip(wrap(
                     tr(
-                        "Nejvyšší rozlišení, které se z YouTube stáhne. Vyšší než rozlišení obrazu se zmenší a má víc detailů (YouTube má nad 1080p lepší kódování).",
-                        "The highest resolution fetched from YouTube. Above the picture resolution it is scaled down, with more detail (YouTube codes it better above 1080p).",
+                        "Nejvyšší kvalita, která se z YouTube stáhne, jak ji YouTube označuje (podle kratší strany, takže i svislé video 1080 × 1920 je 1080p). Vyšší než rozlišení zařízení se zmenší a má víc detailů, protože YouTube ji kóduje lépe.",
+                        "The highest quality downloaded from YouTube, as YouTube names it (by the shorter side, so an upright 1080 × 1920 video is 1080p too). Above the device's resolution it is scaled down, with more detail, as YouTube codes it better.",
                     ),
                     50,
                 ))

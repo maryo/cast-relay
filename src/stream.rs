@@ -37,6 +37,25 @@ pub fn matroska_rate(source_kbps: f64) -> u64 {
     (mbps.clamp(4.0, 40.0) * 1e6) as u64
 }
 
+/// The picture's size on a device of the height (a 16:9 screen, 1080:
+/// 1920x1080): the source's fitted in it, its aspect kept, never enlarged;
+/// even sides (H.264 4:2:0). A source of no known width is taken as 16:9.
+pub fn fit(src_w: u32, src_h: u32, height: u32) -> (u32, u32) {
+    let (box_w, box_h) = (f64::from(height) * 16.0 / 9.0, f64::from(height));
+    let src_h = src_h.max(2);
+    let src_w = if src_w > 0 { src_w } else { (f64::from(src_h) * 16.0 / 9.0).round() as u32 };
+    let f = (box_w / f64::from(src_w)).min(box_h / f64::from(src_h)).min(1.0);
+    let even = |x: f64| ((x / 2.0).round() as u32 * 2).max(2);
+    if f >= 1.0 { (src_w, src_h) } else { (even(f64::from(src_w) * f), even(f64::from(src_h) * f)) }
+}
+
+/// The share of the source's pixels the picture keeps (its rate's).
+fn pixel_share(c: &Choice, height: u32) -> f64 {
+    let (w, h) = fit(c.video.width, c.video.height, height);
+    let src_w = if c.video.width > 0 { c.video.width } else { w };
+    (f64::from(w) * f64::from(h) / (f64::from(src_w) * f64::from(c.video.height.max(2)))).min(1.0)
+}
+
 /// The size of a stream: whole packets of the rate times the duration.
 pub fn size(rate: u64, duration: f64) -> u64 {
     let n = (duration * rate as f64 / 8.0) as u64;
@@ -144,9 +163,7 @@ impl Item {
                 }
             }
             *m.files.lock().unwrap() = files;
-            let src = self.choice.video.height.max(1) as f64;
-            let scale = (self.height as f64 / src).min(1.0).powi(2);
-            self.rate = matroska_rate(self.choice.kbps() * scale);
+            self.rate = matroska_rate(self.choice.kbps() * pixel_share(&self.choice, self.height));
             match crate::mkv::probe(ffmpeg, &ffmpeg_args(self, Duration::ZERO)) {
                 Ok((ebml, tracks)) => {
                     let layout = crate::mkv::Layout::new(&ebml, &tracks, self.choice.duration, self.rate / 8);
@@ -267,9 +284,7 @@ impl Item {
     pub fn new(choice: Choice, height: u32) -> Item {
         // the rate for the stream's height: a source scaled down takes
         // fewer bits
-        let src = choice.video.height.max(1) as f64;
-        let scale = (height as f64 / src).min(1.0).powi(2);
-        let rate = mux_rate(choice.kbps() * scale);
+        let rate = mux_rate(choice.kbps() * pixel_share(&choice, height));
         let size = size(rate, choice.duration);
         let local_extra = choice.extra_audio.iter().map(|_| Local::default()).collect();
         Item {
@@ -382,8 +397,15 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
         input_args(&mut args, a, l, &format!("a{}", i + 1), start);
     }
     let audio_map = if c.audio.is_some() { "1:a:0" } else { "0:a:0?" };
-    // more than 30 frames a second at 1080p is level 4.2
-    let level = if c.video.fps > 30.0 { "4.2" } else { "4.1" };
+    // H.264's level for the picture: 1080p 4.1 (more than 30 frames a
+    // second 4.2), 1440p 5.0 (5.1), 4K 5.1 (5.2)
+    let (out_w, out_h) = fit(c.video.width, c.video.height, item.height);
+    let fast = c.video.fps > 30.0;
+    let level = match u64::from(out_w) * u64::from(out_h) {
+        p if p <= 1920 * 1088 => if fast { "4.2" } else { "4.1" },
+        p if p <= 2560 * 1600 => if fast { "5.1" } else { "5.0" },
+        _ => if fast { "5.2" } else { "5.1" },
+    };
     // the video under the rate, with room for audio and the container; in
     // Matroska with room for a cluster's peaks in its slot
     let video_rate = if item.matroska.is_some() { item.rate / 2 } else { item.rate * 3 / 4 }.to_string();
@@ -396,8 +418,8 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
         args.extend(["-i".into(), f.to_string_lossy().into_owned()]);
     }
     let mut filters = Vec::new();
-    if c.video.height > item.height {
-        filters.push(format!("scale=-2:{}:flags=lanczos", item.height));
+    if (out_w, out_h) != (c.video.width, c.video.height) && (out_h < c.video.height) {
+        filters.push(format!("scale={out_w}:{out_h}:flags=lanczos"));
     }
     if let Some((file, size)) = item.burn_file(start) {
         filters.push(subtitles_filter(&file, size));
@@ -560,6 +582,18 @@ impl Drop for RangeReader {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pictures_fit_the_device() {
+        // 16:9 down to it; wide films by their width, vertical by their height
+        assert_eq!(fit(2560, 1440, 1080), (1920, 1080));
+        assert_eq!(fit(3840, 1608, 1080), (1920, 804));
+        assert_eq!(fit(1080, 1920, 1080), (608, 1080));
+        // never enlarged; no width known: 16:9
+        assert_eq!(fit(1280, 720, 1080), (1280, 720));
+        assert_eq!(fit(0, 1440, 1080), (1920, 1080));
+    }
+
     use super::*;
 
     #[test]
@@ -595,7 +629,7 @@ mod tests {
                 duration: 1.0,
                 video: Stream {
                     format_id: "v".into(), url: "x".into(), headers: Default::default(),
-                    vcodec: "avc1".into(), acodec: "none".into(), height: 1080, fps: 25.0, kbps: 1000.0, protocol: "https".into(), original: true, language: String::new(),
+                    vcodec: "avc1".into(), acodec: "none".into(), height: 1080, width: 0, fps: 25.0, kbps: 1000.0, protocol: "https".into(), original: true, language: String::new(),
                 },
                 audio: None,
                 extra_audio: Vec::new(),
@@ -634,7 +668,8 @@ mod tests {
             format_id: id.into(), url: format!("https://h/{id}"), headers: Default::default(),
             vcodec: if id == "v" { "avc1".into() } else { "none".into() },
             acodec: if id == "a" { "mp4a".into() } else { "none".into() },
-            height: 1080, fps: 60.0, kbps: 1000.0, protocol: "https".into(), original: true, language: String::new(),
+            height: 1080,
+            width: 0, fps: 60.0, kbps: 1000.0, protocol: "https".into(), original: true, language: String::new(),
         };
         let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")), extra_audio: Vec::new(), subtitles: Vec::new() }, 1080);
         let a = ffmpeg_args(&item, Duration::from_secs(30)).join(" ");

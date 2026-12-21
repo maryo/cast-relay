@@ -17,6 +17,8 @@ pub struct Stream {
     pub vcodec: String,
     pub acodec: String,
     pub height: u32,
+    /// 0 when not known.
+    pub width: u32,
     pub fps: f64,
     /// Its bitrate, kbit/s (0 when not known).
     pub kbps: f64,
@@ -31,6 +33,12 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Its quality as YouTube names it: the shorter side ("1080p" is
+    /// 1920x1080 and a vertical 1080x1920 alike).
+    pub fn short_side(&self) -> u32 {
+        if self.width > 0 { self.width.min(self.height) } else { self.height }
+    }
+
     pub fn is_hls(&self) -> bool {
         self.protocol.starts_with("m3u8")
     }
@@ -76,6 +84,7 @@ fn stream(f: &Value) -> Option<Stream> {
         vcodec: s("vcodec"),
         acodec: s("acodec"),
         height: n("height") as u32,
+        width: n("width") as u32,
         fps: n("fps"),
         kbps: if n("tbr") > 0.0 { n("tbr") } else { n("vbr") + n("abr") },
         protocol: s("protocol"),
@@ -137,8 +146,8 @@ pub fn choose(info: &Value, max_height: u32, languages: &[String], prefer_origin
             continue;
         }
         match (has(&s.vcodec), has(&s.acodec)) {
-            (true, false) if s.height <= max_height => video_only.push((s, d)),
-            (true, true) if s.height <= max_height => both.push((s, d)),
+            (true, false) if s.short_side() <= max_height => video_only.push((s, d)),
+            (true, true) if s.short_side() <= max_height => both.push((s, d)),
             _ => {}
         }
     }
@@ -152,7 +161,7 @@ pub fn choose(info: &Value, max_height: u32, languages: &[String], prefer_origin
     // the highest, H.264 first at a height (the cheapest to decode): above
     // the output height (scaled down, see stream) VP9 and AV1 have more
     // detail than YouTube's H.264, which has its lowest bitrates
-    let quality = |s: &Stream| (s.height, is_h264(&s.vcodec), s.fps as u32, s.kbps as u64);
+    let quality = |s: &Stream| (s.short_side(), is_h264(&s.vcodec), s.fps as u32, s.kbps as u64);
     let video = best(&video_only, |_| true, quality);
     // AAC (HLS audio is AAC) first, a DRC (dynamic range compressed)
     // variant only when it is the only one; HLS's "high" over "low"

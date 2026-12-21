@@ -46,13 +46,15 @@ struct Settings {
     /// description's URL (config: device).
     #[arg(short, long, alias = "renderer")]
     device: Option<String>,
-    /// The height of the video on the device: a higher source is scaled
-    /// down to it (config: max_height, 1080).
+    /// The device's resolution, by its height (1080: 1920x1080): the video
+    /// is fitted in it, its aspect kept, never enlarged (config:
+    /// max_height, 1080).
     #[arg(long)]
     max_height: Option<u32>,
-    /// The highest source to take: above max-height YouTube's VP9 and AV1,
-    /// scaled down, have more detail than its H.264 (config:
-    /// source_height, 1440).
+    /// The highest quality to download, as YouTube names it (its shorter
+    /// side: 1440 is 2560x1440, and 1440x2560 upright): above the device's
+    /// YouTube's VP9 and AV1, scaled down, have more detail than its H.264
+    /// (config: source_height, 1440).
     #[arg(long)]
     source_height: Option<u32>,
     /// Audio tracks to add in these languages, when the video has them,

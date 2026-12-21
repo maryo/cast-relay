@@ -19,11 +19,13 @@ pub struct Config {
     /// the quality after it ("[TV]Samsung LED55 (Full HD)").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The height of the video on the renderer: a higher source is scaled
-    /// down to it.
+    /// The device's resolution, by its height (a 16:9 screen: 1080 is
+    /// 1920x1080): the video is fitted in it, its aspect kept, never
+    /// enlarged.
     pub max_height: u32,
-    /// The highest source to take: above max_height YouTube's VP9 and AV1,
-    /// scaled down, have more detail than its H.264.
+    /// The highest quality to download, as YouTube names it (its shorter
+    /// side): above max_height YouTube's VP9 and AV1, scaled down, have
+    /// more detail than its H.264.
     pub source_height: u32,
     /// The original audio track first and the default one (YouTube adds
     /// automatic dubs to many videos); else the first of

@@ -1,0 +1,15 @@
+[package]
+name = "castrelay"
+version = "0.1.0"
+edition = "2021"
+description = "Plays casts on a DLNA TV: YouTube from the phone to an older TV in H.264"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+quick-xml = "0.37"
+ureq = "2"
+
+[profile.release]
+strip = true

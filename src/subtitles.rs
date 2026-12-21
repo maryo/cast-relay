@@ -87,18 +87,37 @@ pub fn pick(tracks: &[Track], languages: &[String], automatic: bool) -> Option<T
 }
 
 /// The track a phone chose (its languageCode, and vssId: "a.en" automatic,
-/// ".en" the video's own).
+/// ".en" the video's own). A machine translation, which YouTube refuses
+/// (see pick), is the original instead: the video's own subtitles, else
+/// its recognized speech.
 pub fn chosen(tracks: &[Track], code: &str, vss_id: &str) -> Option<Track> {
     if code.is_empty() {
         return None;
     }
     let auto = vss_id.starts_with("a.");
-    tracks
+    let found = tracks
         .iter()
         .find(|t| t.code == code && t.auto == auto)
         .or_else(|| tracks.iter().find(|t| t.code == code))
         .cloned()
-        .or_else(|| pick(tracks, &[code.to_string()], true))
+        .or_else(|| pick(tracks, &[code.to_string()], true));
+    match found {
+        Some(t) if t.translated() => original(tracks).or(Some(t)),
+        other => other,
+    }
+}
+
+/// The video's subtitles in its own language: its own ones, else the
+/// recognized speech ("-orig").
+fn original(tracks: &[Track]) -> Option<Track> {
+    let speech = tracks.iter().find(|t| t.auto && t.code.ends_with("-orig"));
+    let lang = speech.map(|t| t.language());
+    tracks
+        .iter()
+        .find(|t| !t.auto && Some(t.language()) == lang)
+        .or_else(|| tracks.iter().find(|t| !t.auto))
+        .or(speech)
+        .cloned()
 }
 
 /// A cue of SubRip.
@@ -209,6 +228,9 @@ mod tests {
         assert_eq!(chosen(&all, "en", "a.en"), Some(t("en", true)));
         assert_eq!(chosen(&all, "en", ".en"), Some(t("en", false)));
         assert_eq!(chosen(&all, "", ""), None);
+        // a translation chosen: the original instead
+        assert_eq!(chosen(&all, "cs", "a.cs"), Some(t("en", false)));
+        assert_eq!(chosen(&[t("en-orig", true), t("cs", true)], "cs", "a.cs"), Some(t("en-orig", true)));
     }
 
     #[test]

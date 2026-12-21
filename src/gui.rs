@@ -643,6 +643,8 @@ impl Component for MainWindow {
             }
             Msg::Poll => self.poll_now(context),
             Msg::State(Ok(s)) => {
+                // for testing the look: CAST_RELAY_SERVICE=stopped
+                let s = if std::env::var("CAST_RELAY_SERVICE").as_deref() == Ok("stopped") { State::Stopped } else { s };
                 let installed_now = self.state == Some(State::NotInstalled) && s != State::NotInstalled;
                 self.state = Some(s);
                 // installed: from now on the service's settings (the user's copied there)
@@ -1047,15 +1049,19 @@ impl MainWindow {
                 .children(buttons)
                 .into(),
         ];
-        rows.extend(self.firewall_line(context));
+        // the strips' look (CAST_RELAY_STRIP for trying: "neutral", "two";
+        // else one blue strip)
+        let variant = std::env::var("CAST_RELAY_STRIP").unwrap_or_default();
+        let two = variant == "two";
+        let restart_row = if two { 1 } else { 2 };
+        let mut service_rows = vec![GridLength::Auto];
         // settings saved, the service not restarted yet: offered (as dms's window)
-        let mut strip_rows = vec![GridLength::Auto, GridLength::Auto];
         if self.restart_pending && self.state == Some(State::Running) {
-            strip_rows.push(GridLength::Auto);
-            rows.push(FontIcon::new().grid_row(2).glyph("\u{E72C}").font_size(16.0).foreground(ThemeBrush::AccentText).vertical_alignment(VerticalAlignment::Center).into());
+            service_rows.push(GridLength::Auto);
+            rows.push(FontIcon::new().grid_row(restart_row).glyph("\u{E72C}").font_size(16.0).foreground(ThemeBrush::AccentText).vertical_alignment(VerticalAlignment::Center).into());
             rows.push(
                 TextBlock::new()
-                    .grid_row(2)
+                    .grid_row(restart_row)
                     .grid_column(1)
                     .text(tr(
                         "Uložené nastavení se projeví po restartu služby (přehrávání se přeruší).",
@@ -1067,7 +1073,7 @@ impl MainWindow {
             );
             rows.push(
                 Button::new()
-                    .grid_row(2)
+                    .grid_row(restart_row)
                     .grid_column(2)
                     .min_width(RIGHT_BUTTON)
                     .horizontal_alignment(HorizontalAlignment::Right)
@@ -1078,20 +1084,46 @@ impl MainWindow {
                     .into(),
             );
         }
+        let grid = |cells: Vec<View>, rows: Vec<GridLength>| {
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                .rows(rows)
+                .column_spacing(10.0)
+                .row_spacing(6.0)
+                .children(cells)
+        };
+        let blue = Color::argb(0x26, 0x00, 0x78, 0xD4);
+        let red = Color::argb(0x2E, 0xC4, 0x2B, 0x1C);
+        let strip = |content: Grid, background: Option<Color>| {
+            let b = Border::new().corner_radius(6.0).padding(Thickness::uniform(12.0)).content(content);
+            match background {
+                Some(c) => b.background(c),
+                // neutral: a card, as Windows' Settings have
+                None => b.background(ThemeBrush::CardBackground).border_brush(ThemeBrush::CardStroke).border_thickness(Thickness::uniform(1.0)),
+            }
+        };
+        let view: View = if two {
+            // each its own strip, coloured by how it is: blue fine, red not
+            let service_ok = self.busy.is_some() || self.state == Some(State::Running);
+            let firewall_ok = match &self.firewall {
+                None => true,
+                Some(Err(_)) => false,
+                Some(Ok(fw)) => fw.lets_in(),
+            };
+            StackPanel::new()
+                .spacing(8.0)
+                .children((
+                    strip(grid(rows, service_rows), Some(if service_ok { blue } else { red })),
+                    strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), Some(if firewall_ok { blue } else { red })),
+                ))
+                .into()
+        } else {
+            rows.extend(self.firewall_line(context, 1));
+            service_rows.insert(1, GridLength::Auto);
+            strip(grid(rows, service_rows), if variant == "neutral" { None } else { Some(blue) }).into()
+        };
         Border::new()
-            .background(Color::argb(0x26, 0x00, 0x78, 0xD4))
-            .corner_radius(6.0)
-            // its right edge: the buttons end where those of the settings do
-            // as much room all around; its buttons end where the settings' do
-            .padding(Thickness::uniform(12.0))
-            .content(
-                Grid::new()
-                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-                    .rows(strip_rows)
-                    .column_spacing(10.0)
-                    .row_spacing(6.0)
-                    .children(rows),
-            )
+            .content(view)
             .tip(wrap(
                 tr(
                     "Jako služba Windows běží Cast Relay na pozadí od startu počítače, i když toto okno nikdo neotevře. Instalace si řekne o práva správce, ve firewallu povolí jen místní síť a nastavení odtud převezme.",
@@ -1127,7 +1159,7 @@ impl MainWindow {
     }
 
     /// What the firewall does to Cast Relay, and a button to change it.
-    fn firewall_line(&self, context: &ViewContext<Self>) -> Vec<View> {
+    fn firewall_line(&self, context: &ViewContext<Self>, row: i32) -> Vec<View> {
         let (glyph, color, text, tip, button): (&str, Brush, String, String, Option<&str>) = match &self.firewall {
             None => ("\u{E895}", ThemeBrush::AccentText.into(), tr("Zjišťuji, co dělá firewall…", "Finding out what the firewall does…").into(), String::new(), None),
             Some(Err(e)) => ("\u{E783}", ThemeBrush::SystemCritical.into(), tr("Nastavení firewallu nejde zjistit.", "The firewall's settings can't be read.").into(), e.clone(), None),
@@ -1164,14 +1196,14 @@ impl MainWindow {
         };
         let mut cells: Vec<View> = vec![
             FontIcon::new()
-                .grid_row(1)
+                .grid_row(row)
                 .glyph(glyph)
                 .font_size(16.0)
                 .foreground(color)
                 .vertical_alignment(VerticalAlignment::Center)
                 .into(),
             TextBlock::new()
-                .grid_row(1)
+                .grid_row(row)
                 .grid_column(1)
                 .text(text)
                 .text_wrapping(TextWrapping::Wrap)
@@ -1179,11 +1211,11 @@ impl MainWindow {
                 .tip(wrap(&tip, 60)),
         ];
         if self.firewall_busy {
-            cells.push(ProgressRing::new().grid_row(1).grid_column(2).is_active(true).width(16.0).height(16.0).horizontal_alignment(HorizontalAlignment::Right).into());
+            cells.push(ProgressRing::new().grid_row(row).grid_column(2).is_active(true).width(16.0).height(16.0).horizontal_alignment(HorizontalAlignment::Right).into());
         } else if let Some(b) = button {
             cells.push(
                 Button::new()
-                    .grid_row(1)
+                    .grid_row(row)
                     .grid_column(2)
                     .min_width(RIGHT_BUTTON)
                     .horizontal_alignment(HorizontalAlignment::Right)

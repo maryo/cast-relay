@@ -102,7 +102,14 @@ pub fn chosen(tracks: &[Track], code: &str, vss_id: &str) -> Option<Track> {
         .cloned()
         .or_else(|| pick(tracks, &[code.to_string()], true));
     match found {
-        Some(t) if t.translated() => original(tracks).or(Some(t)),
+        // YouTube's "en" of an English video is a "translation" too: its
+        // recognized speech is "en-orig"
+        Some(t) if t.translated() => tracks
+            .iter()
+            .find(|o| o.auto && o.code.ends_with("-orig") && o.language() == t.language())
+            .cloned()
+            .or_else(|| original(tracks))
+            .or(Some(t)),
         other => other,
     }
 }
@@ -225,7 +232,7 @@ mod tests {
         // the video's own in a later language before automatic ones in an earlier one
         assert_eq!(pick(&[t("cs-orig", true), t("en", false)], &langs(&["cs", "en"]), true), Some(t("en", false)));
         assert_eq!(pick(&all, &langs(&["de"]), true), None);
-        assert_eq!(chosen(&all, "en", "a.en"), Some(t("en", true)));
+        assert_eq!(chosen(&all, "en", "a.en"), Some(t("en-orig", true)));
         assert_eq!(chosen(&all, "en", ".en"), Some(t("en", false)));
         assert_eq!(chosen(&all, "", ""), None);
         // a translation chosen: the original instead

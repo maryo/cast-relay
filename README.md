@@ -15,7 +15,9 @@ be cast to at all. Yet their player still plays what it is sent over DLNA,
 in full quality. Cast Relay takes the video from YouTube in the quality
 chosen and sends it to the TV that way, with the audio tracks and
 subtitles wanted, while the phone stays the remote, as when casting to a
-TV that casts. Any DLNA renderer will do.
+TV that casts. No box (a Chromecast, a Fire TV) is needed, nor another
+remote or input to switch to: the computer that already serves the TV over
+DLNA (with dms, say) does it. Any DLNA renderer will do.
 
 ![The Cast Relay window](docs/window.png)
 

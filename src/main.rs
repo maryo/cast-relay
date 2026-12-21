@@ -65,9 +65,10 @@ enum Command {
     Receive {
         #[arg(short, long)]
         renderer: String,
-        /// The name phones show.
-        #[arg(short, long, default_value = "castrelay")]
-        name: String,
+        /// The name phones show; the renderer's with the quality after it
+        /// when not given ("[TV]Samsung LED55 (Full HD)").
+        #[arg(short, long)]
+        name: Option<String>,
         /// The highest video height to take.
         #[arg(long, default_value_t = 1080)]
         max_height: u32,
@@ -212,6 +213,7 @@ fn main() -> anyhow::Result<()> {
         Command::Receive { renderer, name, max_height, port, ffmpeg, play, at } => {
             let r = renderer::find(&agent, &renderer)?;
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
+            let name = name.unwrap_or_else(|| receiver::default_name(&r.friendly_name, max_height));
             receiver::run(r, receiver::Options { name, port, ffmpeg, max_height, play: play.map(|p| (p, at)) })?
         }
         Command::Serve { max_height, port, ffmpeg, video } => {

@@ -31,6 +31,20 @@ pub struct Options {
     pub play: Option<(String, f64)>,
 }
 
+/// The name phones show by default: the renderer's, with the highest
+/// quality played after it.
+pub fn default_name(renderer: &str, max_height: u32) -> String {
+    let quality = match max_height {
+        h if h >= 2160 => "4K".to_string(),
+        h if h >= 1440 => "QHD".to_string(),
+        h if h >= 1080 => "Full HD".to_string(),
+        h if h >= 720 => "HD".to_string(),
+        h => format!("{h}p"),
+    };
+    let base = if renderer.trim().is_empty() { "castrelay" } else { renderer.trim() };
+    format!("{base} ({quality})")
+}
+
 /// YouTube's player states, as the phones expect them.
 mod status {
     pub const IDLE: i32 = -1;
@@ -248,7 +262,16 @@ impl Ctx {
         }
         let meta = crate::didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size));
         self.renderer.set_uri(&self.agent, &stream_url, &meta).context("SetAVTransportURI")?;
-        self.renderer.play(&self.agent).context("Play")?;
+        // a renderer still leaving the last video refuses Play for a moment
+        // (UPnP 701, transition not available)
+        let mut tries = 0;
+        while let Err(e) = self.renderer.play(&self.agent) {
+            tries += 1;
+            if tries >= 5 {
+                return Err(e.context("Play"));
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
         Ok(())
     }
 
@@ -436,4 +459,16 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
     }
     let _ = last;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert_eq!(default_name("[TV]Samsung LED55", 1080), "[TV]Samsung LED55 (Full HD)");
+        assert_eq!(default_name("Living room", 720), "Living room (HD)");
+        assert_eq!(default_name("", 480), "castrelay (480p)");
+    }
 }

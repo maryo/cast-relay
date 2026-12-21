@@ -95,7 +95,7 @@ fn download(agent: &ureq::Agent, s: &Stream, path: &Path) -> anyhow::Result<()> 
                 Ok(r) => break r,
                 Err(e) if tries < TRIES => {
                     tries += 1;
-                    eprintln!("downloading {} at {at}: {e:#}, again", s.format_id);
+                    crate::info!("downloading {} at {at}: {e:#}, again", s.format_id);
                     thread::sleep(Duration::from_secs(tries as u64));
                 }
                 Err(e) => return Err(e),
@@ -133,7 +133,7 @@ pub fn prepare(s: &Stream, dir: &Path, local: &Local) {
     let r = fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| crate::hls::start(s, dir));
     match r {
         Ok(c) => *local.hls.lock().unwrap() = Some(c),
-        Err(e) => eprintln!("{}: {e:#}; it plays from its server", s.format_id),
+        Err(e) => crate::info!("{}: {e:#}; it plays from its server", s.format_id),
     }
 }
 
@@ -154,7 +154,7 @@ pub fn start(s: &Stream, dir: &Path, local: &Local) {
     let dir = dir.to_path_buf();
     thread::spawn(move || {
         if let Err(e) = fs::create_dir_all(&dir) {
-            eprintln!("downloading {}: {e}", s.format_id);
+            crate::info!("downloading {}: {e}", s.format_id);
             return;
         }
         let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();
@@ -162,10 +162,10 @@ pub fn start(s: &Stream, dir: &Path, local: &Local) {
         match download(&agent, &s, &path) {
             Ok(()) => {
                 let mb = fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
-                eprintln!("downloaded {} ({mb:.0} MB in {:.0} s), seeks read it from the disk now", s.format_id, begun.elapsed().as_secs_f64());
+                crate::info!("downloaded {} ({mb:.0} MB in {:.0} s), seeks read it from the disk now", s.format_id, begun.elapsed().as_secs_f64());
                 *l.file.lock().unwrap() = Some(path);
             }
-            Err(e) => eprintln!("downloading {}: {e:#}; seeks keep reading from its server", s.format_id),
+            Err(e) => crate::info!("downloading {}: {e:#}; seeks keep reading from its server", s.format_id),
         }
     });
 }

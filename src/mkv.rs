@@ -290,7 +290,7 @@ impl ClusterStream {
         self.ready.extend(&c);
         if len > room {
             self.overflows += 1;
-            eprintln!("matroska: cluster {k} is {len} bytes, over its slot of {room}");
+            crate::info!("matroska: cluster {k} is {len} bytes, over its slot of {room}");
         } else if len < room {
             self.ready.extend(void(room - len));
         }

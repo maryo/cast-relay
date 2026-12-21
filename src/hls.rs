@@ -250,9 +250,9 @@ impl SegmentCache {
                 }
                 Err(e) => {
                     failures += 1;
-                    eprintln!("hls {}: segment {i}: {e:#}", s.format_id);
+                    crate::info!("hls {}: segment {i}: {e:#}", s.format_id);
                     if failures >= 5 {
-                        eprintln!("hls {}: giving up downloading in the background; segments are fetched as they play", s.format_id);
+                        crate::info!("hls {}: giving up downloading in the background; segments are fetched as they play", s.format_id);
                         return;
                     }
                     thread::sleep(Duration::from_secs(2 * failures));
@@ -264,7 +264,7 @@ impl SegmentCache {
                 thread::sleep(wait);
             }
         }
-        eprintln!("hls {}: all {} segments downloaded in {:.0} s", s.format_id, self.done.len(), begun.elapsed().as_secs_f64());
+        crate::info!("hls {}: all {} segments downloaded in {:.0} s", s.format_id, self.done.len(), begun.elapsed().as_secs_f64());
     }
 }
 

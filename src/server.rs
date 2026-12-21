@@ -110,7 +110,7 @@ fn serve_subtitles(req: tiny_http::Request, item: Option<Item>) {
     match text {
         Some(cues) => {
             let body = crate::subtitles::srt(&cues, std::time::Duration::ZERO);
-            eprintln!("{remote} fetched the subtitles ({} bytes)", body.len());
+            crate::info!("{remote} fetched the subtitles ({} bytes)", body.len());
             // with a length, not chunks: renderers may not take chunks
             let r = Response::from_string(body)
                 .with_header(header("Content-Type", "text/srt; charset=utf-8"))
@@ -118,7 +118,7 @@ fn serve_subtitles(req: tiny_http::Request, item: Option<Item>) {
             let _ = req.respond(r);
         }
         None => {
-            eprintln!("{remote} asked for subtitles there are none of");
+            crate::info!("{remote} asked for subtitles there are none of");
             let _ = req.respond(Response::empty(404));
         }
     }
@@ -148,7 +148,7 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
             let _ = req.respond(r);
         }
         Err(e) => {
-            eprintln!("hls {kind} {rest}: {e:#}");
+            crate::info!("hls {kind} {rest}: {e:#}");
             let _ = req.respond(Response::empty(502));
         }
     }
@@ -190,7 +190,7 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
     ];
     // a Samsung renderer asks for the subtitles' URL (as dms answers it)
     if wants_captions {
-        eprintln!("{} asks for subtitles: {}", req.remote_addr().map(|a| a.to_string()).unwrap_or_default(), if item.subtitle_file() { "given" } else { "none" });
+        crate::debug!("{} asks for subtitles: {}", req.remote_addr().map(|a| a.to_string()).unwrap_or_default(), if item.subtitle_file() { "given" } else { "none" });
     }
     if wants_captions && item.subtitle_file() {
         let n = item_count(&req);
@@ -224,14 +224,14 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
             Ok(b) => {
                 let from = (start - item.end_start()) as usize;
                 let slice = b.get(from..from + length as usize).map(|s| s.to_vec()).unwrap_or_default();
-                eprintln!("{remote} {} (the end, kept)", range.as_deref().unwrap_or("all"));
+                crate::info!("{remote} {} (the end, kept)", range.as_deref().unwrap_or("all"));
                 let n = slice.len();
                 let r = Response::new(status.into(), headers, io::Cursor::new(slice), Some(n), None)
                     .with_chunked_threshold(usize::MAX);
                 let _ = req.respond(r);
             }
             Err(e) => {
-                eprintln!("the end: {e}");
+                crate::info!("the end: {e}");
                 let _ = req.respond(Response::empty(500));
             }
         }
@@ -241,11 +241,11 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         Some(l) => std::time::Duration::from_secs(l.cluster_at(start) * crate::mkv::CLUSTER_SECONDS),
         None => stream::time_at(item.rate, start),
     };
-    eprintln!("{remote} {} from {:.1} s ({} bytes)", range.as_deref().unwrap_or("all"), at.as_secs_f64(), length);
+    crate::info!("{remote} {} from {:.1} s ({} bytes)", range.as_deref().unwrap_or("all"), at.as_secs_f64(), length);
     let reader = match item.open(ffmpeg, start, length) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("starting ffmpeg: {e}");
+            crate::info!("starting ffmpeg: {e}");
             let _ = req.respond(Response::empty(500));
             return;
         }
@@ -258,7 +258,7 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         .with_chunked_threshold(usize::MAX);
     let result = req.respond(response);
     let n = *sent.lock().unwrap();
-    eprintln!(
+    crate::debug!(
         "{remote} served {:.1} s of video in {:.1} s{}",
         n as f64 * 8.0 / item.rate as f64,
         began.elapsed().as_secs_f64(),

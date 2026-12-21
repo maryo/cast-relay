@@ -1,5 +1,7 @@
 //! Cast Relay: plays casts on a DLNA TV.
 
+#[macro_use]
+mod log;
 mod cache;
 mod config;
 mod dial;
@@ -193,11 +195,11 @@ fn status(agent: &ureq::Agent, r: &Renderer) -> anyhow::Result<()> {
 fn cast(agent: &ureq::Agent, which: &str, c: &config::Config, video: &str) -> anyhow::Result<()> {
     let r = renderer::find(agent, which)?;
     let url = ytdlp::video_url(video);
-    eprintln!("resolving {url}");
+    crate::info!("resolving {url}");
     let mut item = receiver::item_for(&url, c)?;
     let (port, ffmpeg) = (0, c.ffmpeg.clone());
     let ffmpeg_path = ffmpeg.clone();
-    eprintln!("stream at {:.1} Mbit/s, {} bytes", item.rate as f64 / 1e6, item.size);
+    crate::info!("stream at {:.1} Mbit/s, {} bytes", item.rate as f64 / 1e6, item.size);
     // the streams on the disk once it plays, for quick seeks
     let root = cache::root();
     cache::clean(&root);
@@ -215,16 +217,16 @@ fn cast(agent: &ureq::Agent, which: &str, c: &config::Config, video: &str) -> an
     let meta = didl::video_item(&title, &stream_url, mime, features, Some(duration), Some(size), caption.as_deref());
     r.set_uri(agent, &stream_url, &meta).context("SetAVTransportURI")?;
     r.play(agent).context("Play")?;
-    eprintln!("playing {stream_url} on {r}");
+    crate::info!("playing {stream_url} on {r}");
     // serve until the renderer stops, or plays something else
     let mut played = false;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let (Ok(t), Ok(p)) = (r.transport_info(agent), r.position_info(agent)) else { continue };
         let fmt = |d: Option<Duration>| d.map(time::format_hms).unwrap_or_else(|| "?".into());
-        eprintln!("{} {} / {}", t.state, fmt(p.position), fmt(p.duration));
+        crate::info!("{} {} / {}", t.state, fmt(p.position), fmt(p.duration));
         if !p.uri.is_empty() && p.uri != stream_url {
-            eprintln!("the renderer plays something else now");
+            crate::info!("the renderer plays something else now");
             break;
         }
         match t.state.as_str() {
@@ -306,7 +308,7 @@ fn main() -> anyhow::Result<()> {
             for l in renderer::search(None, Duration::from_secs(3))? {
                 match Renderer::fetch(&agent, &l) {
                     Ok(r) => println!("{r}"),
-                    Err(e) => eprintln!("{l}: {e:#}"),
+                    Err(e) => crate::info!("{l}: {e:#}"),
                 }
             }
         }
@@ -331,7 +333,7 @@ fn main() -> anyhow::Result<()> {
                 match renderer::find(&agent, &which) {
                     Ok(r) => break r,
                     Err(e) => {
-                        eprintln!("{e:#}; looking again in 30 s");
+                        crate::info!("{e:#}; looking again in 30 s");
                         std::thread::sleep(Duration::from_secs(30));
                     }
                 }
@@ -358,7 +360,7 @@ fn main() -> anyhow::Result<()> {
             item.prepare(&dir, &ffmpeg_path);
             item.download(&dir);
             let server = server::StreamServer::start(c.port, c.ffmpeg, None)?;
-            eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
+            crate::info!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
             server.set(item);
             loop {
                 std::thread::park();

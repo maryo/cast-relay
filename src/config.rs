@@ -115,7 +115,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let c = Config::default();
                 if let Err(e) = c.save(path) {
-                    eprintln!("{e:#}");
+                    crate::info!("{e:#}");
                 }
                 Ok(c)
             }

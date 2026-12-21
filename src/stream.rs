@@ -140,7 +140,7 @@ impl Item {
                             files.push(p);
                         }
                     }
-                    Err(e) => eprintln!("subtitles {}: {e:#}", t.code),
+                    Err(e) => crate::info!("subtitles {}: {e:#}", t.code),
                 }
             }
             *m.files.lock().unwrap() = files;
@@ -154,7 +154,7 @@ impl Item {
                     *m.layout.lock().unwrap() = Some(layout);
                 }
                 Err(e) => {
-                    eprintln!("matroska: {e}; MPEG-TS instead");
+                    crate::info!("matroska: {e}; MPEG-TS instead");
                     self.matroska = None;
                 }
             }
@@ -208,7 +208,7 @@ impl Item {
                 Some(cues)
             }
             Err(e) => {
-                eprintln!("subtitles {}: {e:#}", track.code);
+                crate::info!("subtitles {}: {e:#}", track.code);
                 None
             }
         }

@@ -106,7 +106,7 @@ impl Dial {
         let base = format!("http://{host}/dial");
         let path = req.url().split('?').next().unwrap_or("").to_string();
         let remote = req.remote_addr().map(|a| a.to_string()).unwrap_or_default();
-        eprintln!("dial: {remote} {} {path}", req.method());
+        crate::debug!("dial: {remote} {} {path}", req.method());
         let _ = match (req.method().clone(), path.as_str()) {
             (Method::Get, "/dial/device-desc.xml") => {
                 let r = xml(device_description(&base, &self.uuid, &self.name))
@@ -126,7 +126,7 @@ impl Dial {
                         )
                     }
                     None => {
-                        eprintln!("dial: a launch without a pairing code: {body}");
+                        crate::info!("dial: a launch without a pairing code: {body}");
                         req.respond(Response::empty(400))
                     }
                 }
@@ -212,7 +212,7 @@ pub fn serve_ssdp(local: Ipv4Addr, port: u16, uuid: String) -> anyhow::Result<()
                 let _ = reply_socket.send_to(resp.as_bytes(), from);
             }
             if st.starts_with("urn:dial") {
-                eprintln!("ssdp: {from} searched {st}");
+                crate::debug!("ssdp: {from} searched {st}");
             }
         }
     });

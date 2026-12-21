@@ -38,7 +38,7 @@ pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
     let info = ytdlp::info(url)?;
     let choice = ytdlp::choose(&info, c.source_height.max(c.max_height), &c.preferred_audio_languages, c.prefer_original_audio)?;
     let subtitle = crate::subtitles::pick(&choice.subtitles, &c.preferred_subtitle_languages, c.automatic_subtitles);
-    eprintln!(
+    crate::info!(
         "{}: video {} ({} {}p{}), audio {}{}, subtitles {}, {:.0} s",
         choice.title,
         choice.video.format_id,
@@ -58,7 +58,7 @@ pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
             .iter()
             .filter_map(|l| crate::subtitles::pick(&item.choice.subtitles, std::slice::from_ref(l), c.automatic_subtitles))
             .collect();
-        eprintln!("matroska with subtitles: {}", tracks.iter().map(|t| t.code.as_str()).collect::<Vec<_>>().join(", "));
+        crate::info!("matroska with subtitles: {}", tracks.iter().map(|t| t.code.as_str()).collect::<Vec<_>>().join(", "));
         item.matroska = Some(Arc::new(crate::stream::Matroska::new(tracks)));
     }
     {
@@ -205,9 +205,9 @@ impl Ctx {
         let m: Vec<(&str, Vec<(String, String)>)> = messages.iter().map(|(n, v)| (*n, lounge::fields(v))).collect();
         let names: Vec<&str> = messages.iter().map(|m| m.0).collect();
         if let Err(e) = self.session.lock().unwrap().send(&m) {
-            eprintln!("lounge: {e:#}");
+            crate::info!("lounge: {e:#}");
         } else {
-            eprintln!("lounge: sent {names:?}");
+            crate::debug!("lounge: sent {names:?}");
         }
     }
 
@@ -218,7 +218,14 @@ impl Ctx {
     fn handle(&self, m: Message) {
         match m.name.as_str() {
             "noop" | "c" | "S" => {}
-            _ => eprintln!("lounge: got {} {}", m.name, if m.payload.is_null() { String::new() } else { m.payload.to_string() }),
+            // what the phone asks for and who connects: the log's
+            "setPlaylist" | "updatePlaylist" | "play" | "pause" | "seekTo" | "stopVideo" | "next" | "previous" | "setVolume"
+            | "setSubtitlesTrack" | "setAudioTrack" | "setAutoplayMode" | "remoteConnected" | "remoteDisconnected" => {
+                let payload = if m.payload.is_null() { String::new() } else { m.payload.to_string() };
+                let short: String = payload.chars().take(200).collect();
+                crate::info!("phone: {} {short}{}", m.name, if short.len() < payload.len() { "…" } else { "" })
+            }
+            _ => crate::debug!("lounge: got {} {}", m.name, if m.payload.is_null() { String::new() } else { m.payload.to_string() }),
         }
         match m.name.as_str() {
             "loungeStatus" | "remoteConnected" => {
@@ -334,12 +341,12 @@ impl Ctx {
         }
         match crate::upnext::after(&video, &list) {
             Ok(next) => {
-                eprintln!("autoplay after {video}: {}", next.as_deref().unwrap_or("none"));
+                crate::info!("autoplay after {video}: {}", next.as_deref().unwrap_or("none"));
                 self.state.lock().unwrap().up_next = next.clone();
                 let fields = next.map(|id| json!({"videoId": id})).unwrap_or(json!({}));
                 self.send(vec![("autoplayUpNext", fields)]);
             }
-            Err(e) => eprintln!("autoplay: {e:#}"),
+            Err(e) => crate::info!("autoplay: {e:#}"),
         }
     }
 
@@ -387,7 +394,7 @@ impl Ctx {
             self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);
             return;
         }
-        eprintln!("subtitles: {}", track.as_ref().map(|t| t.code.as_str()).unwrap_or("off"));
+        crate::info!("subtitles: {}", track.as_ref().map(|t| t.code.as_str()).unwrap_or("off"));
         let burn = item.subtitles.lock().unwrap().burn;
         let was_file = item.subtitle_file();
         item.set_subtitles(track);
@@ -480,7 +487,7 @@ impl Ctx {
         let list = self.state.lock().unwrap().list_id.clone();
         let index = index.map(|i| i.to_string()).unwrap_or_default();
         if let Err(e) = self.play(video_id, &list, &index, at) {
-            eprintln!("playing {video_id}: {e:#}");
+            crate::info!("playing {video_id}: {e:#}");
             self.set_status(status::STOPPED);
         }
         self.send(vec![("onHasPreviousNextChanged", self.nav())]);
@@ -488,7 +495,7 @@ impl Ctx {
 
     fn act(&self, f: impl Fn(&Renderer, &ureq::Agent) -> anyhow::Result<()>) {
         if let Err(e) = f(&self.renderer, &self.agent) {
-            eprintln!("renderer: {e:#}");
+            crate::info!("renderer: {e:#}");
         }
     }
 
@@ -544,7 +551,7 @@ impl Ctx {
             }
         }
         let caption = caption_url(&stream_url, &self.server);
-        eprintln!("subtitles for the renderer: {}", caption.as_deref().unwrap_or("none"));
+        crate::info!("subtitles for the renderer: {}", caption.as_deref().unwrap_or("none"));
         let meta = crate::didl::video_item(&title, &stream_url, item.mime().0, item.mime().1, Some(duration), Some(size), caption.as_deref());
         self.renderer.set_uri(&self.agent, &stream_url, &meta).context("SetAVTransportURI")?;
         self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);
@@ -585,7 +592,7 @@ impl Ctx {
             return;
         };
         if !pos.uri.is_empty() && pos.uri != before.stream_url {
-            eprintln!("the renderer plays something else now");
+            crate::info!("the renderer plays something else now");
             self.set_status(status::STOPPED);
             self.finish();
             return;
@@ -630,7 +637,7 @@ impl Ctx {
             p.clone()
         };
         if now.status != before.status || (now.position - before.position).abs() >= 4.5 || ended {
-            eprintln!("{} {} / {}", t.state, format_hms(Duration::from_secs_f64(now.position)), format_hms(Duration::from_secs_f64(now.duration)));
+            crate::info!("{} {} / {}", t.state, format_hms(Duration::from_secs_f64(now.position)), format_hms(Duration::from_secs_f64(now.duration)));
             let mut msgs = vec![("onStateChange", state_change_fields(&now))];
             if now.status != before.status {
                 msgs.push(("nowPlaying", now_playing_fields(&Some(now.clone()))));
@@ -682,7 +689,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
     dial::serve_ssdp(local, server.port, uuid)?;
     let mut session = Session::new(identity, &opts.name, "Cast Relay");
     let first = session.begin().context("starting the Lounge session")?;
-    eprintln!("{} is on the network at http://{local}:{}/dial/device-desc.xml, for {renderer}", opts.name, server.port);
+    crate::info!("{} is on the network at http://{local}:{}/dial/device-desc.xml, for {renderer}", opts.name, server.port);
     let session = Arc::new(Mutex::new(session));
     let ctx = Arc::new(Ctx {
         renderer,
@@ -710,8 +717,8 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
         for code in launch_rx {
             let r = s.lock().unwrap().register_pairing_code(&code);
             match r {
-                Ok(()) => eprintln!("lounge: a phone connects (pairing code registered)"),
-                Err(e) => eprintln!("lounge: {e:#}"),
+                Ok(()) => crate::info!("lounge: a phone connects (pairing code registered)"),
+                Err(e) => crate::info!("lounge: {e:#}"),
             }
         }
     });
@@ -732,11 +739,11 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
                     s2.lock().unwrap().note(std::slice::from_ref(&m));
                     let _ = tx.send(m);
                 }) {
-                    eprintln!("lounge: the channel: {e:#}");
+                    crate::info!("lounge: the channel: {e:#}");
                 }
             }
             Err(e) => {
-                eprintln!("lounge: {e:#}; a new session");
+                crate::info!("lounge: {e:#}; a new session");
                 thread::sleep(Duration::from_secs(2));
                 let begun = s.lock().unwrap().begin();
                 match begun {
@@ -746,7 +753,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
                         }
                     }
                     Err(e) => {
-                        eprintln!("lounge: {e:#}");
+                        crate::info!("lounge: {e:#}");
                         thread::sleep(Duration::from_secs(10));
                     }
                 }
@@ -757,7 +764,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
     if let Some((video, at)) = ctx.opts.play.clone() {
         let id = ytdlp::video_id(&video);
         if let Err(e) = ctx.play(&id, "", "", at) {
-            eprintln!("playing {video}: {e:#}");
+            crate::info!("playing {video}: {e:#}");
         }
     }
 

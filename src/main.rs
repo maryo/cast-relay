@@ -220,7 +220,7 @@ fn cast(agent: &ureq::Agent, which: &str, c: &config::Config, video: &str) -> an
     let server = server::StreamServer::start(port, ffmpeg.clone(), None)?;
     let ip = r.ip().context("the renderer's address")?;
     let stream_url = server.url_for(ip)?;
-    let title = item.choice.title.clone();
+    let title = item.shown_title();
     let (duration, size) = (item.choice.duration, item.size);
     let (mime, features) = item.mime();
     server.set(item);

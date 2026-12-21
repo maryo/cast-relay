@@ -442,7 +442,7 @@ impl Ctx {
         let caption = caption_url(&stream_url, &self.server);
         let (mime, features) = item.mime();
         let meta = crate::didl::video_item(
-            &item.choice.title,
+            &item.shown_title(),
             &stream_url,
             mime,
             features,
@@ -561,7 +561,7 @@ impl Ctx {
             item.set_subtitles(track);
         }
         let duration = item.choice.duration;
-        let title = item.choice.title.clone();
+        let title = item.shown_title();
         let size = item.size;
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
         item.prepare(&dir, &ffmpeg_path);

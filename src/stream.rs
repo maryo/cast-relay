@@ -333,6 +333,12 @@ impl Item {
         }
     }
 
+    /// The title the renderer shows: the quality fetched first ("[720p]
+    /// "), as a TV cuts a long title short at its end.
+    pub fn shown_title(&self) -> String {
+        format!("[{}p] {}", self.choice.video.short_side(), self.choice.title)
+    }
+
     /// Where what is sent to the renderer is recorded (sent.mkv or sent.ts
     /// in its folder, each byte where it is in the stream), when the log is
     /// detailed.

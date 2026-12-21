@@ -105,14 +105,20 @@ pub fn subtitle_url(host: &str, count: u64) -> String {
 
 /// The current item's subtitles as SubRip.
 fn serve_subtitles(req: tiny_http::Request, item: Option<Item>) {
+    let remote = req.remote_addr().map(|a| a.to_string()).unwrap_or_default();
     let text = item.filter(|i| i.subtitle_file()).and_then(|i| i.subtitle_cues());
     match text {
         Some(cues) => {
             let body = crate::subtitles::srt(&cues, std::time::Duration::ZERO);
-            let r = Response::from_string(body).with_header(header("Content-Type", "text/srt; charset=utf-8"));
+            eprintln!("{remote} fetched the subtitles ({} bytes)", body.len());
+            // with a length, not chunks: renderers may not take chunks
+            let r = Response::from_string(body)
+                .with_header(header("Content-Type", "text/srt; charset=utf-8"))
+                .with_chunked_threshold(usize::MAX);
             let _ = req.respond(r);
         }
         None => {
+            eprintln!("{remote} asked for subtitles there are none of");
             let _ = req.respond(Response::empty(404));
         }
     }
@@ -148,6 +154,20 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
     }
 }
 
+/// A reader counting what it gave.
+struct Counted {
+    inner: Box<dyn Read + Send>,
+    sent: Arc<Mutex<u64>>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(b)?;
+        *self.sent.lock().unwrap() += n as u64;
+        Ok(n)
+    }
+}
+
 /// The item number in a stream's URL (/stream/<n>.ts).
 fn item_count(req: &tiny_http::Request) -> u64 {
     req.url().trim_start_matches("/stream/").split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
@@ -163,10 +183,10 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
     let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
     let wants_captions = req.headers().iter().any(|h| h.field.equiv("getCaptionInfo.sec"));
     let mut headers = vec![
-        header("Content-Type", stream::MIME),
+        header("Content-Type", item.mime().0),
         header("Accept-Ranges", "bytes"),
         header("transferMode.dlna.org", "Streaming"),
-        header("contentFeatures.dlna.org", stream::CONTENT_FEATURES),
+        header("contentFeatures.dlna.org", item.mime().1),
     ];
     // a Samsung renderer asks for the subtitles' URL (as dms answers it)
     if wants_captions {
@@ -217,9 +237,12 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         }
         return;
     }
-    let at = stream::time_at(item.rate, start);
+    let at = match item.matroska.as_ref().and_then(|m| m.layout()) {
+        Some(l) => std::time::Duration::from_secs(l.cluster_at(start) * crate::mkv::CLUSTER_SECONDS),
+        None => stream::time_at(item.rate, start),
+    };
     eprintln!("{remote} {} from {:.1} s ({} bytes)", range.as_deref().unwrap_or("all"), at.as_secs_f64(), length);
-    let reader = match RangeReader::start(ffmpeg, &item, start, length) {
+    let reader = match item.open(ffmpeg, start, length) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("starting ffmpeg: {e}");
@@ -227,7 +250,8 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
             return;
         }
     };
-    let sent = reader.sent.clone();
+    let sent: Arc<Mutex<u64>> = Arc::default();
+    let reader = Counted { inner: reader, sent: sent.clone() };
     let began = Instant::now();
     // a length, not chunks: renderers seek by it
     let response = Response::new(status.into(), headers, reader.take(length), Some(length as usize), None)

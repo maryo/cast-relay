@@ -50,13 +50,24 @@ pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
         subtitle.as_ref().map(|s| s.code.as_str()).unwrap_or("none"),
         choice.duration
     );
-    let item = Item::new(choice, c.max_height);
+    let mut item = Item::new(choice, c.max_height);
+    if c.container == "matroska" {
+        // the subtitles in it: per wanted language the best track
+        let tracks: Vec<_> = c
+            .preferred_subtitle_languages
+            .iter()
+            .filter_map(|l| crate::subtitles::pick(&item.choice.subtitles, std::slice::from_ref(l), c.automatic_subtitles))
+            .collect();
+        eprintln!("matroska with subtitles: {}", tracks.iter().map(|t| t.code.as_str()).collect::<Vec<_>>().join(", "));
+        item.matroska = Some(Arc::new(crate::stream::Matroska::new(tracks)));
+    }
     {
         let mut s = item.subtitles.lock().unwrap();
         s.burn = c.burn_in_subtitles;
         s.text_size = c.burn_in_text_size;
     }
-    item.set_subtitles(subtitle);
+    // in Matroska the subtitles are in the stream, not a file or burnt in
+    item.set_subtitles(if item.matroska.is_some() { None } else { subtitle });
     Ok(item)
 }
 
@@ -509,7 +520,8 @@ impl Ctx {
         self.state.lock().unwrap().playing = Some(playing.clone());
         self.send(vec![("nowPlaying", now_playing_fields(&Some(playing))), ("onStateChange", json!({"state": status::LOADING}))]);
         let url = ytdlp::video_url(video_id);
-        let item = item_for(&url, &self.opts.config)?;
+        let mut item = item_for(&url, &self.opts.config)?;
+        let ffmpeg_path = self.opts.config.ffmpeg.clone();
         // the phone's choice of subtitles, when it made one
         if let Some(choice) = self.state.lock().unwrap().subtitle_choice.clone() {
             let track = choice.and_then(|(code, vss)| crate::subtitles::chosen(&item.choice.subtitles, &code, &vss));
@@ -519,13 +531,13 @@ impl Ctx {
         let title = item.choice.title.clone();
         let size = item.size;
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
-        item.prepare(&dir);
+        item.prepare(&dir, &ffmpeg_path);
         self.server.set(item.clone());
         let stream_url = self.server.url_for(self.renderer_ip)?;
         {
             let mut st = self.state.lock().unwrap();
             st.dir = Some(dir);
-            st.item = Some(item);
+            st.item = Some(item.clone());
             if let Some(p) = st.playing.as_mut() {
                 p.duration = duration;
                 p.stream_url = stream_url.clone();
@@ -533,7 +545,7 @@ impl Ctx {
         }
         let caption = caption_url(&stream_url, &self.server);
         eprintln!("subtitles for the renderer: {}", caption.as_deref().unwrap_or("none"));
-        let meta = crate::didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size), caption.as_deref());
+        let meta = crate::didl::video_item(&title, &stream_url, item.mime().0, item.mime().1, Some(duration), Some(size), caption.as_deref());
         self.renderer.set_uri(&self.agent, &stream_url, &meta).context("SetAVTransportURI")?;
         self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);
         // a renderer still leaving the last video refuses Play for a moment

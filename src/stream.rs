@@ -74,6 +74,26 @@ pub struct Item {
     pub subtitles: Arc<Mutex<Subtitles>>,
     /// Where its files go (see prepare).
     dir: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// Served as Matroska with its subtitles in it (see mkv); else MPEG-TS.
+    pub matroska: Option<Arc<Matroska>>,
+}
+
+/// A Matroska item: the subtitle tracks in it, their files, its layout.
+#[derive(Debug, Default)]
+pub struct Matroska {
+    pub tracks: Vec<crate::subtitles::Track>,
+    files: Mutex<Vec<std::path::PathBuf>>,
+    layout: Mutex<Option<crate::mkv::Layout>>,
+}
+
+impl Matroska {
+    pub fn new(tracks: Vec<crate::subtitles::Track>) -> Matroska {
+        Matroska { tracks, ..Default::default() }
+    }
+
+    pub fn layout(&self) -> Option<crate::mkv::Layout> {
+        self.layout.lock().unwrap().clone()
+    }
 }
 
 /// The subtitles of an item: the track shown (none: no subtitles), its
@@ -94,8 +114,38 @@ pub const DEFAULT_TEXT_SIZE: f64 = 22.0 / 288.0 * 100.0;
 impl Item {
     /// Prepares the streams' local copies in `dir` (see cache): before the
     /// renderer reads the stream.
-    pub fn prepare(&self, dir: &std::path::Path) {
+    ///
+    /// A Matroska item gets its subtitles' files and its layout (from
+    /// ffmpeg's header), and its size.
+    pub fn prepare(&mut self, dir: &std::path::Path, ffmpeg: &str) {
         *self.dir.lock().unwrap() = Some(dir.to_path_buf());
+        if let Some(m) = self.matroska.clone() {
+            let _ = std::fs::create_dir_all(dir);
+            let mut files = Vec::new();
+            for (n, t) in m.tracks.iter().enumerate() {
+                match crate::subtitles::fetch(t) {
+                    Ok(cues) => {
+                        let p = dir.join(format!("sub-{n}.srt"));
+                        if std::fs::write(&p, crate::subtitles::srt(&cues, Duration::ZERO)).is_ok() {
+                            files.push(p);
+                        }
+                    }
+                    Err(e) => eprintln!("subtitles {}: {e:#}", t.code),
+                }
+            }
+            *m.files.lock().unwrap() = files;
+            match crate::mkv::probe(ffmpeg, &ffmpeg_args(self, Duration::ZERO)) {
+                Ok((ebml, tracks)) => {
+                    let layout = crate::mkv::Layout::new(&ebml, &tracks, self.choice.duration, self.rate / 8);
+                    self.size = layout.size;
+                    *m.layout.lock().unwrap() = Some(layout);
+                }
+                Err(e) => {
+                    eprintln!("matroska: {e}; MPEG-TS instead");
+                    self.matroska = None;
+                }
+            }
+        }
         crate::cache::prepare(&self.choice.video, dir, &self.local_video);
         if let Some(a) = &self.choice.audio {
             crate::cache::prepare(a, dir, &self.local_audio);
@@ -177,6 +227,9 @@ impl Item {
 
     /// Where the stream's end starts: its last two seconds.
     pub fn end_start(&self) -> u64 {
+        if let Some(l) = self.matroska.as_ref().and_then(|m| m.layout()) {
+            return l.base + (l.clusters - 1) * l.slot; // its last cluster
+        }
         let len = (self.rate * 2 / 8) / TS_PACKET * TS_PACKET;
         self.size.saturating_sub(len)
     }
@@ -190,7 +243,7 @@ impl Item {
             return Ok(b.clone());
         }
         let from = self.end_start();
-        let mut r = RangeReader::start(ffmpeg, self, from, self.size - from)?;
+        let mut r = self.open(ffmpeg, from, self.size - from)?;
         let mut v = Vec::with_capacity((self.size - from) as usize);
         r.read_to_end(&mut v)?;
         let b = Arc::new(v);
@@ -217,7 +270,36 @@ impl Item {
             end: Arc::default(),
             subtitles: Arc::default(),
             dir: Arc::default(),
+            matroska: None,
         }
+    }
+
+    /// The MIME type and DLNA features of the stream.
+    pub fn mime(&self) -> (&'static str, &'static str) {
+        if self.matroska.is_some() {
+            ("video/x-matroska", "DLNA.ORG_OP=01;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000")
+        } else {
+            (MIME, CONTENT_FEATURES)
+        }
+    }
+
+    /// The stream's bytes from `from`, `length` of them.
+    pub fn open(&self, ffmpeg: &str, from: u64, length: u64) -> io::Result<Box<dyn Read + Send>> {
+        if let Some(layout) = self.matroska.as_ref().and_then(|m| m.layout()) {
+            let k = layout.cluster_at(from);
+            let start = Duration::from_secs(k * crate::mkv::CLUSTER_SECONDS);
+            let clusters = crate::mkv::ClusterStream::start(ffmpeg, &ffmpeg_args(self, start), layout.clone(), k)?;
+            let r: Box<dyn Read + Send> = if from < layout.base {
+                Box::new(io::Cursor::new(layout.head[from as usize..].to_vec()).chain(clusters))
+            } else {
+                let skip = from - (layout.base + k * layout.slot);
+                let mut c = clusters;
+                io::copy(&mut (&mut c).take(skip), &mut io::sink())?;
+                Box::new(c)
+            };
+            return Ok(Box::new(r.take(length)));
+        }
+        Ok(Box::new(RangeReader::start(ffmpeg, self, from, length)?))
     }
 }
 
@@ -289,7 +371,17 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     let audio_map = if c.audio.is_some() { "1:a:0" } else { "0:a:0?" };
     // more than 30 frames a second at 1080p is level 4.2
     let level = if c.video.fps > 30.0 { "4.2" } else { "4.1" };
-    let video_rate = (item.rate * 3 / 4).to_string();
+    // the video under the rate, with room for audio and the container; in
+    // Matroska with room for a cluster's peaks in its slot
+    let video_rate = if item.matroska.is_some() { item.rate / 2 } else { item.rate * 3 / 4 }.to_string();
+    let subtitle_files = item.matroska.as_ref().map(|m| m.files.lock().unwrap().clone()).unwrap_or_default();
+    let first_sub_input = 1 + c.audio.iter().count() + c.extra_audio.len();
+    for f in &subtitle_files {
+        if !start.is_zero() {
+            args.extend(["-ss".into(), format!("{:.3}", start.as_secs_f64())]);
+        }
+        args.extend(["-i".into(), f.to_string_lossy().into_owned()]);
+    }
     let mut filters = Vec::new();
     if c.video.height > item.height {
         filters.push(format!("scale=-2:{}:flags=lanczos", item.height));
@@ -331,6 +423,28 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     if !start.is_zero() {
         // the stream's times, not from 0 at each seek
         args.extend(["-output_ts_offset".into(), format!("{:.3}", start.as_secs_f64())]);
+    }
+    if let Some(m) = &item.matroska {
+        // the subtitles, the first the default one (the renderer shows it,
+        // its remote switches them)
+        for (i, (f, t)) in subtitle_files.iter().zip(&m.tracks).enumerate() {
+            let _ = f;
+            args.extend(["-map".into(), format!("{}:s:0", first_sub_input + i)]);
+            if let Some(l) = iso639_2(&t.code) {
+                args.extend([format!("-metadata:s:s:{i}"), format!("language={l}")]);
+            }
+            args.extend([format!("-disposition:s:{i}"), if i == 0 { "default".into() } else { "0".into() }]);
+        }
+        // key frames on the clusters' times (from the start, which is one);
+        // a time scale of 1 ms (TVs read subtitle times only so); live
+        // Matroska, re-clustered (see mkv)
+        for a in [
+            "-c:s", "srt", "-force_key_frames", "expr:gte(t,n_forced*2)",
+            "-timestamp_scale", "1000000", "-f", "matroska", "pipe:",
+        ] {
+            args.push(a.to_string());
+        }
+        return args;
     }
     // no mux delay: the time at byte b is exactly b / rate
     for a in ["-f", "mpegts", "-muxrate", &item.rate.to_string(), "-muxdelay", "0", "-muxpreload", "0", "pipe:"] {
@@ -481,6 +595,7 @@ mod tests {
             end: Arc::default(),
             subtitles: Arc::default(),
             dir: Arc::default(),
+            matroska: None,
         };
         let shell = if cfg!(windows) { "cmd" } else { "true" };
         let mut r = RangeReader::start(shell, &item, 0, 2 * TS_PACKET).unwrap();

@@ -6,6 +6,7 @@ mod dial;
 mod didl;
 mod hls;
 mod lounge;
+mod mkv;
 mod receiver;
 mod renderer;
 mod server;
@@ -175,23 +176,25 @@ fn cast(agent: &ureq::Agent, which: &str, c: &config::Config, video: &str) -> an
     let r = renderer::find(agent, which)?;
     let url = ytdlp::video_url(video);
     eprintln!("resolving {url}");
-    let item = receiver::item_for(&url, c)?;
+    let mut item = receiver::item_for(&url, c)?;
     let (port, ffmpeg) = (0, c.ffmpeg.clone());
+    let ffmpeg_path = ffmpeg.clone();
     eprintln!("stream at {:.1} Mbit/s, {} bytes", item.rate as f64 / 1e6, item.size);
     // the streams on the disk once it plays, for quick seeks
     let root = cache::root();
     cache::clean(&root);
     let dir = root.join(std::process::id().to_string());
-    item.prepare(&dir);
+    item.prepare(&dir, &ffmpeg_path);
     let downloads = item.clone();
     let server = server::StreamServer::start(port, ffmpeg.clone(), None)?;
     let ip = r.ip().context("the renderer's address")?;
     let stream_url = server.url_for(ip)?;
     let title = item.choice.title.clone();
     let (duration, size) = (item.choice.duration, item.size);
+    let (mime, features) = item.mime();
     server.set(item);
     let caption = receiver::caption_url(&stream_url, &server);
-    let meta = didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size), caption.as_deref());
+    let meta = didl::video_item(&title, &stream_url, mime, features, Some(duration), Some(size), caption.as_deref());
     r.set_uri(agent, &stream_url, &meta).context("SetAVTransportURI")?;
     r.play(agent).context("Play")?;
     eprintln!("playing {stream_url} on {r}");
@@ -278,11 +281,12 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Serve { settings, video } => {
             let c = settings.over(load_config(&cli.config)?);
-            let item = receiver::item_for(&ytdlp::video_url(&video), &c)?;
+            let mut item = receiver::item_for(&ytdlp::video_url(&video), &c)?;
+            let ffmpeg_path = c.ffmpeg.clone();
             let root = cache::root();
             cache::clean(&root);
             let dir = root.join(std::process::id().to_string());
-            item.prepare(&dir);
+            item.prepare(&dir, &ffmpeg_path);
             item.download(&dir);
             let server = server::StreamServer::start(c.port, c.ffmpeg, None)?;
             eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);

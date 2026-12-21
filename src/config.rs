@@ -42,6 +42,10 @@ pub struct Config {
     /// language has the video's own: often wrong, with sound notes
     /// ("[music]"). A phone can still choose them.
     pub automatic_subtitles: bool,
+    /// The stream's container: "mpegts", or "matroska" with all the wanted
+    /// subtitles in it, chosen and switched off on the TV's remote
+    /// (Samsung TVs show no subtitle files of what is cast to them).
+    pub container: String,
     /// Subtitles burnt into the picture; else given to the renderer as a
     /// file (Samsung TVs show one, switched on and off on their remote).
     pub burn_in_subtitles: bool,
@@ -65,6 +69,7 @@ impl Default for Config {
             preferred_audio_languages: Vec::new(),
             preferred_subtitle_languages: Vec::new(),
             automatic_subtitles: false,
+            container: "mpegts".into(),
             burn_in_subtitles: false,
             burn_in_text_size: 0.0,
             port: 18100,

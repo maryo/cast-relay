@@ -159,7 +159,10 @@ pub fn parse(text: &str) -> Vec<Cue> {
         let b = b.split_whitespace().next().unwrap_or("");
         let (Some(start), Some(end)) = (parse_time(a), parse_time(b)) else { continue };
         let text = lines.collect::<Vec<_>>().join("\n");
-        let text = strip_tags(&text);
+        // without tags, and zero-width characters (some channels pad lines
+        // with them; old TVs show them as boxes)
+        let text: String = strip_tags(&text).chars().filter(|c| !matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')).collect();
+        let text = text.lines().map(str::trim).collect::<Vec<_>>().join("\n");
         if !text.trim().is_empty() {
             cues.push(Cue { start, end, text });
         }
@@ -257,5 +260,7 @@ mod tests {
         assert_eq!(shifted, "1\n00:00:30,000 --> 00:00:33,000\nWorld\nagain\n\n");
         let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000 align:start\n<c>Hi</c><00:00:01.500><c> there</c>\n";
         assert_eq!(parse(vtt)[0].text, "Hi there");
+        let padded = "1\n00:00:01,000 --> 00:00:02,000\n\u{200B}\u{200B} Hello \u{200B}\n";
+        assert_eq!(parse(padded)[0].text, "Hello");
     }
 }

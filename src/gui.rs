@@ -371,7 +371,6 @@ enum Msg {
     FirewallToggle(u8, bool),
     FirewallClosed(ContentDialogResult),
     FirewallDone(Result<(), String>),
-    NetworkSettings,
     CloseError,
 }
 
@@ -913,10 +912,6 @@ impl Component for MainWindow {
                 }
                 self.check_firewall(context);
             }
-            Msg::NetworkSettings => {
-                use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new("explorer.exe").arg("ms-settings:network-status").creation_flags(0x0800_0000).spawn();
-            }
         }
     }
 
@@ -1180,7 +1175,7 @@ impl MainWindow {
                 if fw.current == 0 {
                     ("\u{E946}", ThemeBrush::AccentText.into(), tr("Počítač není připojený k síti.", "This computer isn't on a network.").into(), tip, button)
                 } else if guarded == 0 {
-                    ("\u{E946}", ThemeBrush::AccentText.into(), format!("{} {here}.", tr("Firewall Windows je v této", "Windows Firewall is off on this")) + tr(" vypnutý", ""), tip, button)
+                    ("\u{E946}", ThemeBrush::AccentText.into(), format!("{} {here}{}", tr("Firewall Windows je v této", "Windows Firewall is off on this"), tr(" vypnutý.", ".")), tip, button)
                 } else if !fw.lets_in() {
                     (
                         "\u{E7BA}",
@@ -1244,8 +1239,8 @@ impl MainWindow {
         let mut parts: Vec<View> = vec![
             TextBlock::new()
                 .text(tr(
-                    "Povolit Cast Relay v těchto sítích, aby ho zařízení v nich viděla. Vždy jen z místní sítě, ne z internetu.",
-                    "Allow Cast Relay on these networks, so that devices on them see it. Always from the local network only, not the internet.",
+                    "Povolit Cast Relay v těchto sítích, aby byl dostupný pro zařízení v nich. Vždy jen z místní sítě, ne z internetu.",
+                    "Allow Cast Relay on these networks, so that devices on them reach it. Always from the local network only, not the internet.",
                 ))
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
@@ -1257,35 +1252,26 @@ impl MainWindow {
         if current & service::DOMAIN != 0 {
             parts.push(check(service::DOMAIN, tr("Doménové sítě", "Domain networks")));
         }
-        parts.push(
-            TextBlock::new()
-                .text(tr(
-                    "Povolený ve veřejných sítích je Cast Relay dostupný v každé, ke které se počítač připojí (v kavárně taky).",
-                    "Allowed on public networks, Cast Relay is served on every one this computer joins (a café's too).",
-                ))
-                .text_wrapping(TextWrapping::Wrap)
-                .opacity(0.8)
-                .into(),
-        );
-        if current & service::PUBLIC != 0 {
+        // on a public network, Cast Relay served on all: how to keep it to
+        // this one (installing there does so by default)
+        if current & service::PUBLIC != 0 && self.config.allowed_networks.is_none() {
             parts.push(
                 TextBlock::new()
                     .text(tr(
-                        "Tento počítač je ve veřejné síti. Aby byl Cast Relay dostupný jen doma, nastavte domácí síť jako soukromou, nebo na záložce Pokročilé zvolte Dostupnost v sítích: Jen zaškrtnuté sítě.",
-                        "This computer is on a public network. To have Cast Relay served only at home, make your home network private, or on the Advanced tab choose Networks served: Only those ticked.",
+                        "Aby byl Cast Relay dostupný jen v této síti, zvolte na záložce Pokročilé: Jen zaškrtnuté sítě.",
+                        "To have Cast Relay served only on this network, choose on the Advanced tab: Only those ticked.",
                     ))
                     .text_wrapping(TextWrapping::Wrap)
                     .opacity(0.8)
                     .into(),
             );
-            parts.push(Button::new().content(tr("Nastavení sítě…", "Network settings…")).on_click(context.callback(|()| Msg::NetworkSettings)).into());
         }
         ContentDialog::new()
             .is_open(true)
             .title(tr("Firewall", "Firewall"))
             .content(StackPanel::new().spacing(12.0).width(420.0).children(parts))
             .primary_button_text(tr("Uložit", "Save"))
-            .close_button_text(tr("Zavřít", "Close"))
+            .close_button_text(tr("Zrušit", "Cancel"))
             .default_button(ContentDialogButton::Primary)
             .on_closed(context.callback(Msg::FirewallClosed))
     }

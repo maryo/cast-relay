@@ -46,6 +46,8 @@ pub struct Choice {
     pub audio: Option<Stream>,
     /// Audio tracks in other languages, after the original (see choose).
     pub extra_audio: Vec<Stream>,
+    /// The video's subtitle tracks.
+    pub subtitles: Vec<crate::subtitles::Track>,
 }
 
 impl Choice {
@@ -119,7 +121,10 @@ fn preference(protocol: &str) -> u8 {
 /// `languages` (ISO 639-1, "cs") add audio tracks in those languages after
 /// the original one, when the video has them (YouTube's dubs) and the
 /// original isn't in that language.
-pub fn choose(info: &Value, max_height: u32, languages: &[String]) -> anyhow::Result<Choice> {
+///
+/// `prefer_original`: the original track first and the default one; else
+/// the first track of `languages` the video has, the original after it.
+pub fn choose(info: &Value, max_height: u32, languages: &[String], prefer_original: bool) -> anyhow::Result<Choice> {
     let formats = info.get("formats").and_then(Value::as_array).context("yt-dlp gave no formats")?;
     let mut video_only = Vec::new();
     let mut audio_only_ = Vec::new();
@@ -189,7 +194,15 @@ pub fn choose(info: &Value, max_height: u32, languages: &[String]) -> anyhow::Re
     if audio.is_none() {
         extra_audio.clear();
     }
-    Ok(Choice { title, duration, video, audio, extra_audio })
+    let mut audio = audio;
+    if !prefer_original && !extra_audio.is_empty() {
+        let first = extra_audio.remove(0);
+        if let Some(orig) = audio.replace(first) {
+            extra_audio.insert(0, orig);
+        }
+    }
+    let subtitles = crate::subtitles::tracks(info);
+    Ok(Choice { title, duration, video, audio, extra_audio, subtitles })
 }
 
 /// yt-dlp: next to this program, else from PATH.
@@ -243,7 +256,7 @@ mod tests {
 
     #[test]
     fn h264_1080p_and_aac() {
-        let c = choose(&bbb(), 1080, &[]).unwrap();
+        let c = choose(&bbb(), 1080, &[], true).unwrap();
         assert_eq!(c.video.format_id, "312"); // HLS, not the direct 299
         assert!(c.video.vcodec.starts_with("avc1"));
         assert_eq!(c.video.height, 1080);
@@ -253,7 +266,7 @@ mod tests {
 
     #[test]
     fn higher_source_in_another_codec() {
-        let c = choose(&bbb(), 1440, &[]).unwrap();
+        let c = choose(&bbb(), 1440, &[], true).unwrap();
         assert_eq!(c.video.height, 1440);
         assert_eq!(c.video.format_id, "623"); // VP9 HLS
     }
@@ -266,13 +279,13 @@ mod tests {
             {"format_id": "233-17", "vcodec": "none", "acodec": null, "language": "en-US", "language_preference": 10, "format_note": "American English - original (original)", "protocol": "m3u8_native", "url": "en-low"},
             {"format_id": "234-17", "vcodec": "none", "acodec": null, "language": "en-US", "language_preference": 10, "format_note": "American English - original (original)", "protocol": "m3u8_native", "url": "en"},
         ]});
-        let c = choose(&info, 1440, &[]).unwrap();
+        let c = choose(&info, 1440, &[], true).unwrap();
         assert_eq!(c.audio.unwrap().format_id, "234-17");
     }
 
     #[test]
     fn lower_height() {
-        let c = choose(&bbb(), 720, &[]).unwrap();
+        let c = choose(&bbb(), 720, &[], true).unwrap();
         assert_eq!(c.video.height, 720);
         assert!(c.video.vcodec.starts_with("avc1"));
     }
@@ -281,7 +294,7 @@ mod tests {
     fn other_codec_when_no_h264() {
         let mut info = bbb();
         info["formats"].as_array_mut().unwrap().retain(|f| !f["vcodec"].as_str().unwrap_or("").starts_with("avc1"));
-        let c = choose(&info, 1080, &[]).unwrap();
+        let c = choose(&info, 1080, &[], true).unwrap();
         assert_eq!(c.video.height, 1080);
         assert!(!c.video.vcodec.starts_with("avc1"));
     }
@@ -292,7 +305,7 @@ mod tests {
             {"format_id": "hls-720", "vcodec": "avc1.4d401f", "acodec": "mp4a.40.2", "height": 720, "protocol": "m3u8_native", "url": "u1"},
             {"format_id": "http-1080", "vcodec": "avc1.640028", "acodec": "mp4a.40.2", "height": 1080, "protocol": "https", "url": "u2"},
         ]});
-        let c = choose(&info, 1080, &[]).unwrap();
+        let c = choose(&info, 1080, &[], true).unwrap();
         assert_eq!(c.video.format_id, "hls-720"); // HLS first, even lower
         assert!(c.audio.is_none());
     }

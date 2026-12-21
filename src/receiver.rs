@@ -24,17 +24,51 @@ use crate::ytdlp;
 /// The receiver's settings.
 pub struct Options {
     pub name: String,
-    pub port: u16,
-    pub ffmpeg: String,
-    pub max_height: u32,
-    /// The highest source to take (see ytdlp::choose).
-    pub source_height: u32,
-    /// Audio tracks to add in these languages (see ytdlp::choose).
-    pub audio_languages: Vec<String>,
+    /// The settings (see config).
+    pub config: crate::config::Config,
     /// A video to play at the start, and from when (seconds).
     pub play: Option<(String, f64)>,
     /// state.json (see config::state_path).
     pub state: PathBuf,
+}
+
+/// The item of a video for the config: its streams (see ytdlp::choose) and
+/// subtitles.
+pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
+    let info = ytdlp::info(url)?;
+    let choice = ytdlp::choose(&info, c.source_height.max(c.max_height), &c.preferred_audio_languages, c.prefer_original_audio)?;
+    let subtitle = crate::subtitles::pick(&choice.subtitles, &c.preferred_subtitle_languages);
+    eprintln!(
+        "{}: video {} ({} {}p{}), audio {}{}, subtitles {}, {:.0} s",
+        choice.title,
+        choice.video.format_id,
+        choice.video.vcodec,
+        choice.video.height,
+        choice.video.fps,
+        choice.audio.as_ref().map(|a| a.format_id.as_str()).unwrap_or("in the video"),
+        choice.extra_audio.iter().map(|a| format!(" + {} ({})", a.format_id, a.language)).collect::<String>(),
+        subtitle.as_ref().map(|s| s.code.as_str()).unwrap_or("none"),
+        choice.duration
+    );
+    let item = Item::new(choice, c.max_height);
+    {
+        let mut s = item.subtitles.lock().unwrap();
+        s.burn = c.burn_in_subtitles;
+        s.text_size = c.burn_in_text_size;
+    }
+    item.set_subtitles(subtitle);
+    Ok(item)
+}
+
+/// The URL of the subtitles of the server's item for the renderer reaching
+/// it as in `stream_url`, when they go as a file.
+pub fn caption_url(stream_url: &str, server: &StreamServer) -> Option<String> {
+    let item = server.item()?;
+    if !item.subtitle_file() {
+        return None;
+    }
+    let host = stream_url.split("://").nth(1)?.split('/').next()?;
+    Some(crate::server::subtitle_url(host, server.count()))
 }
 
 /// The name phones show by default: the renderer's, with the highest
@@ -110,6 +144,9 @@ struct State {
     /// The phone's queue: its video IDs and list.
     queue: Vec<String>,
     list_id: String,
+    /// The phone's choice of subtitles (languageCode, vssId; None: off),
+    /// when it made one: over the config's for the videos after.
+    subtitle_choice: Option<Option<(String, String)>>,
     /// The renderer's volume as last told to the phones.
     volume: Option<(u32, bool)>,
     /// Whether to play YouTube's suggestion after the queue (the phone's
@@ -184,6 +221,8 @@ impl Ctx {
             }
             "getNowPlaying" => self.send(vec![("nowPlaying", now_playing_fields(&self.playing()))]),
             "getVolume" => self.send(vec![("onVolumeChanged", self.volume_fields())]),
+            "getSubtitlesTrack" => self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]),
+            "setSubtitlesTrack" => self.set_subtitles(&m.field("languageCode"), &m.field("vssId")),
             "setPlaylist" => {
                 let video_id = m.field("videoId");
                 if video_id.is_empty() {
@@ -308,6 +347,77 @@ impl Ctx {
         true
     }
 
+    /// The subtitles shown, for the phones.
+    fn subtitle_fields(&self) -> Value {
+        let video = self.playing().map(|p| p.video_id).unwrap_or_default();
+        let track = self.state.lock().unwrap().item.as_ref().and_then(|i| i.subtitles.lock().unwrap().track.clone());
+        match track {
+            Some(t) => json!({
+                "videoId": video, "languageCode": t.code, "languageName": t.name,
+                "vssId": format!("{}.{}", if t.auto { "a" } else { "" }, t.code),
+            }),
+            None => json!({"videoId": video}),
+        }
+    }
+
+    /// Shows the subtitles a phone chose (none for an empty code): the
+    /// renderer gets them from where it plays (a burn-in from there; a file
+    /// with the video started again, as renderers read it at the start).
+    fn set_subtitles(&self, code: &str, vss_id: &str) {
+        let choice = (!code.is_empty()).then(|| (code.to_string(), vss_id.to_string()));
+        let (item, position) = {
+            let mut st = self.state.lock().unwrap();
+            st.subtitle_choice = Some(choice.clone());
+            (st.item.clone(), st.playing.as_ref().map(|p| p.position))
+        };
+        let Some(item) = item else { return };
+        let track = choice.and_then(|(code, vss)| crate::subtitles::chosen(&item.choice.subtitles, &code, &vss));
+        if item.subtitles.lock().unwrap().track == track {
+            self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);
+            return;
+        }
+        eprintln!("subtitles: {}", track.as_ref().map(|t| t.code.as_str()).unwrap_or("off"));
+        let burn = item.subtitles.lock().unwrap().burn;
+        let was_file = item.subtitle_file();
+        item.set_subtitles(track);
+        let position = position.unwrap_or(0.0);
+        if burn {
+            // a new read from where it plays, with them burnt in
+            self.act(|r, a| r.seek(a, Duration::from_secs_f64(position)));
+        } else if was_file || item.subtitle_file() {
+            // the renderer reads the subtitles' URL when a video starts
+            self.restart_at(position);
+        }
+        self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);
+    }
+
+    /// Starts the current item again on the renderer from `position`.
+    fn restart_at(&self, position: f64) {
+        let Some(item) = self.state.lock().unwrap().item.clone() else { return };
+        self.server.set(item.clone());
+        let Ok(stream_url) = self.server.url_for(self.renderer_ip) else { return };
+        let caption = caption_url(&stream_url, &self.server);
+        let meta = crate::didl::video_item(
+            &item.choice.title,
+            &stream_url,
+            stream::MIME,
+            stream::CONTENT_FEATURES,
+            Some(item.choice.duration),
+            Some(item.size),
+            caption.as_deref(),
+        );
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(p) = st.playing.as_mut() {
+                p.stream_url = stream_url.clone();
+                p.started = false;
+                p.seek_to = Some(position);
+            }
+        }
+        self.act(|r, a| r.set_uri(a, &stream_url, &meta));
+        self.act(|r, a| r.play(a));
+    }
+
     /// Takes the phone's queue from a setPlaylist or updatePlaylist.
     fn set_queue(&self, m: &Message) {
         let ids: Vec<String> = m.field("videoIds").split(',').filter(|s| !s.is_empty()).map(String::from).collect();
@@ -399,20 +509,14 @@ impl Ctx {
         self.state.lock().unwrap().playing = Some(playing.clone());
         self.send(vec![("nowPlaying", now_playing_fields(&Some(playing))), ("onStateChange", json!({"state": status::LOADING}))]);
         let url = ytdlp::video_url(video_id);
-        let choice = ytdlp::choose(&ytdlp::info(&url)?, self.opts.source_height.max(self.opts.max_height), &self.opts.audio_languages)?;
-        eprintln!(
-            "{}: video {} ({} {}p{}), audio {}, {:.0} s",
-            choice.title,
-            choice.video.format_id,
-            choice.video.vcodec,
-            choice.video.height,
-            choice.video.fps,
-            choice.audio.as_ref().map(|a| a.format_id.as_str()).unwrap_or("in the video"),
-            choice.duration
-        );
-        let duration = choice.duration;
-        let title = choice.title.clone();
-        let item = Item::new(choice, self.opts.max_height);
+        let item = item_for(&url, &self.opts.config)?;
+        // the phone's choice of subtitles, when it made one
+        if let Some(choice) = self.state.lock().unwrap().subtitle_choice.clone() {
+            let track = choice.and_then(|(code, vss)| crate::subtitles::chosen(&item.choice.subtitles, &code, &vss));
+            item.set_subtitles(track);
+        }
+        let duration = item.choice.duration;
+        let title = item.choice.title.clone();
         let size = item.size;
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
         item.prepare(&dir);
@@ -427,8 +531,10 @@ impl Ctx {
                 p.stream_url = stream_url.clone();
             }
         }
-        let meta = crate::didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size));
+        let caption = caption_url(&stream_url, &self.server);
+        let meta = crate::didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size), caption.as_deref());
         self.renderer.set_uri(&self.agent, &stream_url, &meta).context("SetAVTransportURI")?;
+        self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);
         // a renderer still leaving the last video refuses Play for a moment
         // (UPnP 701, transition not available)
         let mut tries = 0;
@@ -559,7 +665,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
     let (launch_tx, launch_rx): (Sender<String>, Receiver<String>) = mpsc::channel();
     let dial = Arc::new(Dial { uuid: uuid.clone(), name: opts.name.clone(), launches: launch_tx });
     cache::clean(&cache::root());
-    let server = StreamServer::start(opts.port, opts.ffmpeg.clone(), Some(dial))?;
+    let server = StreamServer::start(opts.config.port, opts.config.ffmpeg.clone(), Some(dial))?;
     dial::serve_ssdp(local, server.port, uuid)?;
     let mut session = Session::new(identity, &opts.name, "castrelay");
     let first = session.begin().context("starting the Lounge session")?;
@@ -577,6 +683,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
             volume: None,
             autoplay: true,
             up_next: None,
+            subtitle_choice: None,
             item: None,
             dir: None,
         }),

@@ -57,6 +57,10 @@ impl StreamServer {
                     thread::spawn(move || serve_segment(req, item));
                     continue;
                 }
+                if req.url().starts_with("/subtitle/") {
+                    thread::spawn(move || serve_subtitles(req, item));
+                    continue;
+                }
                 let ffmpeg = ffmpeg.clone();
                 thread::spawn(move || serve(req, item, &ffmpeg));
             }
@@ -69,6 +73,16 @@ impl StreamServer {
         *self.count.lock().unwrap() += 1;
     }
 
+    /// The current item's number (in its stream's URL).
+    pub fn count(&self) -> u64 {
+        *self.count.lock().unwrap()
+    }
+
+    /// The current item, if any.
+    pub fn item(&self) -> Option<Item> {
+        self.item.lock().unwrap().clone()
+    }
+
     pub fn clear(&self) {
         *self.item.lock().unwrap() = None;
     }
@@ -79,6 +93,28 @@ impl StreamServer {
         let s = UdpSocket::bind(("0.0.0.0", 0))?;
         s.connect((renderer, 1900))?;
         Ok(format!("http://{}:{}/stream/{}.ts", s.local_addr()?.ip(), self.port, self.count.lock().unwrap()))
+    }
+}
+
+/// The URL of the current item's subtitles for a renderer reaching this
+/// server at `host` (its Host header): short, as Samsung TVs ignore long
+/// subtitle URLs (dms found ~140 characters the limit).
+pub fn subtitle_url(host: &str, count: u64) -> String {
+    format!("http://{host}/subtitle/{count}.srt")
+}
+
+/// The current item's subtitles as SubRip.
+fn serve_subtitles(req: tiny_http::Request, item: Option<Item>) {
+    let text = item.filter(|i| i.subtitle_file()).and_then(|i| i.subtitle_cues());
+    match text {
+        Some(cues) => {
+            let body = crate::subtitles::srt(&cues, std::time::Duration::ZERO);
+            let r = Response::from_string(body).with_header(header("Content-Type", "text/srt; charset=utf-8"));
+            let _ = req.respond(r);
+        }
+        None => {
+            let _ = req.respond(Response::empty(404));
+        }
     }
 }
 
@@ -112,6 +148,11 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
     }
 }
 
+/// The item number in a stream's URL (/stream/<n>.ts).
+fn item_count(req: &tiny_http::Request) -> u64 {
+    req.url().trim_start_matches("/stream/").split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
 fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
     let remote = req.remote_addr().map(|a| a.to_string()).unwrap_or_default();
     let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
@@ -119,12 +160,19 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         let _ = req.respond(Response::empty(404));
         return;
     };
+    let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+    let wants_captions = req.headers().iter().any(|h| h.field.equiv("getCaptionInfo.sec"));
     let mut headers = vec![
         header("Content-Type", stream::MIME),
         header("Accept-Ranges", "bytes"),
         header("transferMode.dlna.org", "Streaming"),
         header("contentFeatures.dlna.org", stream::CONTENT_FEATURES),
     ];
+    // a Samsung renderer asks for the subtitles' URL (as dms answers it)
+    if wants_captions && item.subtitle_file() {
+        let n = item_count(&req);
+        headers.push(header("CaptionInfo.sec", &subtitle_url(&host, n)));
+    }
     let (start, end, status) = match &range {
         Some(r) => match stream::parse_range(r, item.size) {
             Some((s, e)) => {

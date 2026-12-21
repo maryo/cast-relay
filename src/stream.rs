@@ -70,12 +70,32 @@ pub struct Item {
     pub local_extra: Vec<Local>,
     /// The stream's end, transcoded once (see end_bytes).
     end: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    /// The subtitles shown, and how (see Subtitles).
+    pub subtitles: Arc<Mutex<Subtitles>>,
+    /// Where its files go (see prepare).
+    dir: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
+
+/// The subtitles of an item: the track shown (none: no subtitles), its
+/// cues once fetched, and whether they are burnt into the picture (else
+/// given to the renderer as a SubRip file).
+#[derive(Debug, Default)]
+pub struct Subtitles {
+    pub track: Option<crate::subtitles::Track>,
+    cues: Option<Arc<Vec<crate::subtitles::Cue>>>,
+    pub burn: bool,
+    /// The height of burnt in letters, in percent of the picture's.
+    pub text_size: f64,
+}
+
+/// libass's letters by default (22 of a picture 288 high), as dms.
+pub const DEFAULT_TEXT_SIZE: f64 = 22.0 / 288.0 * 100.0;
 
 impl Item {
     /// Prepares the streams' local copies in `dir` (see cache): before the
     /// renderer reads the stream.
     pub fn prepare(&self, dir: &std::path::Path) {
+        *self.dir.lock().unwrap() = Some(dir.to_path_buf());
         crate::cache::prepare(&self.choice.video, dir, &self.local_video);
         if let Some(a) = &self.choice.audio {
             crate::cache::prepare(a, dir, &self.local_audio);
@@ -95,6 +115,64 @@ impl Item {
         for (a, l) in self.choice.extra_audio.iter().zip(&self.local_extra) {
             crate::cache::start(a, dir, l);
         }
+    }
+
+    /// Shows `track` (none: no subtitles).
+    pub fn set_subtitles(&self, track: Option<crate::subtitles::Track>) {
+        let mut s = self.subtitles.lock().unwrap();
+        if s.track != track {
+            s.track = track;
+            s.cues = None;
+        }
+    }
+
+    /// The cues of the subtitles shown, fetched once.
+    pub fn subtitle_cues(&self) -> Option<Arc<Vec<crate::subtitles::Cue>>> {
+        let track = {
+            let s = self.subtitles.lock().unwrap();
+            if let Some(c) = &s.cues {
+                return Some(c.clone());
+            }
+            s.track.clone()?
+        };
+        match crate::subtitles::fetch(&track) {
+            Ok(cues) => {
+                let cues = Arc::new(cues);
+                let mut s = self.subtitles.lock().unwrap();
+                if s.track.as_ref() == Some(&track) {
+                    s.cues = Some(cues.clone());
+                }
+                Some(cues)
+            }
+            Err(e) => {
+                eprintln!("subtitles {}: {e:#}", track.code);
+                None
+            }
+        }
+    }
+
+    /// Whether the subtitles shown go to the renderer as a file.
+    pub fn subtitle_file(&self) -> bool {
+        let s = self.subtitles.lock().unwrap();
+        s.track.is_some() && !s.burn
+    }
+
+    /// The subtitles shown as a file to burn in from `start` (their times
+    /// from it), when they are burnt in.
+    fn burn_file(&self, start: Duration) -> Option<(std::path::PathBuf, f64)> {
+        let (burn, size) = {
+            let s = self.subtitles.lock().unwrap();
+            (s.burn && s.track.is_some(), s.text_size)
+        };
+        if !burn {
+            return None;
+        }
+        let cues = self.subtitle_cues()?;
+        let dir = self.dir.lock().unwrap().clone()?;
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("burn-{}.srt", start.as_millis()));
+        std::fs::write(&path, crate::subtitles::srt(&cues, start)).ok()?;
+        Some((path, if size > 0.0 { size } else { DEFAULT_TEXT_SIZE }))
     }
 
     /// Where the stream's end starts: its last two seconds.
@@ -128,7 +206,18 @@ impl Item {
         let rate = mux_rate(choice.kbps() * scale);
         let size = size(rate, choice.duration);
         let local_extra = choice.extra_audio.iter().map(|_| Local::default()).collect();
-        Item { choice, height, rate, size, local_video: Local::default(), local_audio: Local::default(), local_extra, end: Arc::default() }
+        Item {
+            choice,
+            height,
+            rate,
+            size,
+            local_video: Local::default(),
+            local_audio: Local::default(),
+            local_extra,
+            end: Arc::default(),
+            subtitles: Arc::default(),
+            dir: Arc::default(),
+        }
     }
 }
 
@@ -201,8 +290,15 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     // more than 30 frames a second at 1080p is level 4.2
     let level = if c.video.fps > 30.0 { "4.2" } else { "4.1" };
     let video_rate = (item.rate * 3 / 4).to_string();
+    let mut filters = Vec::new();
     if c.video.height > item.height {
-        args.extend(["-vf".into(), format!("scale=-2:{}:flags=lanczos", item.height)]);
+        filters.push(format!("scale=-2:{}:flags=lanczos", item.height));
+    }
+    if let Some((file, size)) = item.burn_file(start) {
+        filters.push(subtitles_filter(&file, size));
+    }
+    if !filters.is_empty() {
+        args.extend(["-vf".into(), filters.join(",")]);
     }
     for a in [
         "-map", "0:v:0", "-map", audio_map,
@@ -241,6 +337,16 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
         args.push(a.to_string());
     }
     args
+}
+
+/// The subtitles filter burning `file` in, letters `size` percent of the
+/// picture's height: its name escaped for the filter's options ("\\", ":")
+/// and quoted for the filter graph, as dms.
+fn subtitles_filter(file: &std::path::Path, size: f64) -> String {
+    let name = file.to_string_lossy().replace('\\', "/");
+    let name = name.replace('\\', "\\\\").replace(':', "\\:").replace('\'', "");
+    // libass's sizes are of a picture 288 high
+    format!("subtitles='filename={name}:force_style=FontSize={:.1}'", size * 288.0 / 100.0)
 }
 
 /// ISO 639-2 (which MPEG-TS gives) for an ISO 639-1 language ("en-US":
@@ -364,6 +470,7 @@ mod tests {
                 },
                 audio: None,
                 extra_audio: Vec::new(),
+                subtitles: Vec::new(),
             },
             height: 1080,
             rate: 6_000_000,
@@ -372,6 +479,8 @@ mod tests {
             local_audio: Local::default(),
             local_extra: Vec::new(),
             end: Arc::default(),
+            subtitles: Arc::default(),
+            dir: Arc::default(),
         };
         let shell = if cfg!(windows) { "cmd" } else { "true" };
         let mut r = RangeReader::start(shell, &item, 0, 2 * TS_PACKET).unwrap();
@@ -384,6 +493,12 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_filter_escaped() {
+        let f = subtitles_filter(std::path::Path::new(r"C:\t\burn-0.srt"), DEFAULT_TEXT_SIZE);
+        assert_eq!(f, r"subtitles='filename=C\:/t/burn-0.srt:force_style=FontSize=22.0'");
+    }
+
+    #[test]
     fn args_seek_both_inputs() {
         let s = |id: &str| Stream {
             format_id: id.into(), url: format!("https://h/{id}"), headers: Default::default(),
@@ -391,7 +506,7 @@ mod tests {
             acodec: if id == "a" { "mp4a".into() } else { "none".into() },
             height: 1080, fps: 60.0, kbps: 1000.0, protocol: "https".into(), original: true, language: String::new(),
         };
-        let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")), extra_audio: Vec::new() }, 1080);
+        let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")), extra_audio: Vec::new(), subtitles: Vec::new() }, 1080);
         let a = ffmpeg_args(&item, Duration::from_secs(30)).join(" ");
         assert!(a.contains("-ss 30.000 -i https://h/v"));
         assert!(a.contains("-ss 30.000 -i https://h/a"));

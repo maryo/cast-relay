@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The renderer (TV) to play on: its IP address, UDN, a part of its
-    /// name, or its description's URL.
-    pub renderer: String,
+    /// The device (TV) to play on: its IP address, UDN, a part of its name,
+    /// or its description's URL. (A DLNA renderer.)
+    #[serde(alias = "renderer")]
+    pub device: String,
     /// The name phones show; when not given (or empty): the renderer's with
     /// the quality after it ("[TV]Samsung LED55 (Full HD)").
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,9 +25,25 @@ pub struct Config {
     /// The highest source to take: above max_height YouTube's VP9 and AV1,
     /// scaled down, have more detail than its H.264.
     pub source_height: u32,
-    /// Audio tracks to add in these languages after the original one, when
-    /// the video has them ("cs", "en").
-    pub audio_languages: Vec<String>,
+    /// The original audio track first and the default one (YouTube adds
+    /// automatic dubs to many videos); else the first of
+    /// preferred_audio_languages the video has.
+    pub prefer_original_audio: bool,
+    /// Audio tracks to add in these languages, when the video has them
+    /// ("cs", "en"; ISO 639-1 or 639-2): the renderer can switch to them.
+    #[serde(alias = "audio_languages")]
+    pub preferred_audio_languages: Vec<String>,
+    /// Subtitle languages wanted, in order ("cs", "en"): the first the
+    /// video has is shown (its own subtitles, else YouTube's automatic
+    /// ones, else their translation); none when empty. The phone's choice
+    /// overrides it.
+    pub preferred_subtitle_languages: Vec<String>,
+    /// Subtitles burnt into the picture; else given to the renderer as a
+    /// file (Samsung TVs show one, switched on and off on their remote).
+    pub burn_in_subtitles: bool,
+    /// The height of burnt in letters, in percent of the picture's; 0: the
+    /// default (7.6).
+    pub burn_in_text_size: f64,
     /// The HTTP port (DIAL and the streams).
     pub port: u16,
     /// ffmpeg to run.
@@ -36,11 +53,15 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            renderer: String::new(),
+            device: String::new(),
             name: None,
             max_height: 1080,
             source_height: 1440,
-            audio_languages: Vec::new(),
+            prefer_original_audio: true,
+            preferred_audio_languages: Vec::new(),
+            preferred_subtitle_languages: Vec::new(),
+            burn_in_subtitles: false,
+            burn_in_text_size: 0.0,
             port: 18100,
             ffmpeg: "ffmpeg".into(),
         }
@@ -108,8 +129,9 @@ mod tests {
         assert!(path.exists());
         std::fs::write(&path, r#"{"renderer": "192.168.1.13", "audio_languages": ["cs", "en"]}"#).unwrap();
         let c = Config::load(&path).unwrap();
-        assert_eq!(c.renderer, "192.168.1.13");
-        assert_eq!(c.audio_languages, ["cs", "en"]);
+        assert_eq!(c.device, "192.168.1.13"); // the old name taken
+        assert_eq!(c.preferred_audio_languages, ["cs", "en"]); // the old name taken
+        assert!(c.prefer_original_audio);
         assert_eq!(c.max_height, 1080); // the rest default
         std::fs::remove_dir_all(dir).unwrap();
     }

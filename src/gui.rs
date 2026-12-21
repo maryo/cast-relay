@@ -1102,12 +1102,18 @@ impl MainWindow {
         };
         let blue = Color::argb(0x26, 0x00, 0x78, 0xD4);
         let red = Color::argb(0x2E, 0xC4, 0x2B, 0x1C);
+        // a 1 px border on each (the red one's too), the room inside a
+        // pixel less: the buttons end where the settings' do
         let strip = |content: Grid, background: Option<Color>| {
-            let b = Border::new().corner_radius(6.0).padding(Thickness::uniform(STRIP_PADDING)).content(content);
+            let b = Border::new()
+                .corner_radius(6.0)
+                .border_thickness(Thickness::uniform(1.0))
+                .padding(Thickness::uniform(STRIP_PADDING - 1.0))
+                .content(content);
             match background {
-                Some(c) => b.background(c),
+                Some(c) => b.background(c).border_brush(Color::argb(0x40, 0xC4, 0x2B, 0x1C)),
                 // neutral: a card, as Windows' Settings have
-                None => b.background(ThemeBrush::CardBackground).border_brush(ThemeBrush::CardStroke).border_thickness(Thickness::uniform(1.0)),
+                None => b.background(ThemeBrush::CardBackground).border_brush(ThemeBrush::CardStroke),
             }
         };
         let view: View = if two {

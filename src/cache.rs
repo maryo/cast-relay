@@ -28,18 +28,39 @@ pub fn root() -> PathBuf {
     std::env::temp_dir().join("castrelay")
 }
 
-/// Removes what earlier runs left in `root`.
+/// Removes what earlier runs left in `root`: its folders not written to
+/// for a day (another castrelay may be running and downloading).
 pub fn clean(root: &Path) {
-    let _ = fs::remove_dir_all(root);
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(86400));
+        if old.unwrap_or(false) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
-/// A stream's local copy: its path once it is complete.
-#[derive(Debug, Clone, Default)]
-pub struct Local(Arc<Mutex<Option<PathBuf>>>);
+/// A stream's local copy: its file once it is complete, or an HLS
+/// stream's segments as they download (see hls).
+#[derive(Clone, Default)]
+pub struct Local {
+    file: Arc<Mutex<Option<PathBuf>>>,
+    hls: Arc<Mutex<Option<Arc<crate::hls::SegmentCache>>>>,
+}
 
 impl Local {
     pub fn path(&self) -> Option<PathBuf> {
-        self.0.lock().unwrap().clone()
+        self.file.lock().unwrap().clone()
+    }
+
+    pub fn hls(&self) -> Option<Arc<crate::hls::SegmentCache>> {
+        self.hls.lock().unwrap().clone()
+    }
+}
+
+impl std::fmt::Debug for Local {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Local({:?}, hls: {})", self.path(), self.hls().is_some())
     }
 }
 
@@ -102,50 +123,33 @@ fn download(agent: &ureq::Agent, s: &Stream, path: &Path) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// An HLS stream copied by ffmpeg into an MP4 file (indexed, so that
-/// ffmpeg seeks in it).
-fn download_hls(ffmpeg: &str, s: &Stream, path: &Path) -> anyhow::Result<()> {
-    let part = path.with_extension("part.mp4");
-    let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"].iter().map(|a| a.to_string()).collect();
-    if let Some(ua) = s.headers.get("User-Agent") {
-        args.extend(["-user_agent".into(), ua.clone()]);
-    }
-    // at READ_RATE times its speed, after the first seconds at full speed
-    args.extend(["-readrate".into(), READ_RATE.to_string(), "-readrate_initial_burst".into(), "10".into()]);
-    args.extend(["-i".into(), s.url.clone(), "-map".into(), "0:v?".into(), "-map".into(), "0:a?".into(), "-c".into(), "copy".into(), "-f".into(), "mp4".into()]);
-    args.push(part.to_string_lossy().into_owned());
-    let status = std::process::Command::new(ffmpeg).args(&args).stdin(std::process::Stdio::null()).status()?;
-    if !status.success() {
-        anyhow::bail!("ffmpeg: {status}");
-    }
-    fs::rename(&part, path)?;
-    Ok(())
-}
-
-/// Downloads `s` into `dir` in the background (HLS through ffmpeg); the
-/// copy's path is set when it is complete.
-pub fn start(s: &Stream, dir: &Path, ffmpeg: &str, local: &Local) {
+/// Downloads `s` into `dir` in the background: an HLS stream segment by
+/// segment (see hls), another into a file whose path is set when it is
+/// complete.
+pub fn start(s: &Stream, dir: &Path, _ffmpeg: &str, local: &Local) {
     let l = local.clone();
     let s = s.clone();
-    let ext = if s.is_hls() { "mp4" } else { "stream" };
-    let path = dir.join(format!("{}.{ext}", sanitize(&s.format_id)));
+    let path = dir.join(format!("{}.stream", sanitize(&s.format_id)));
     let dir = dir.to_path_buf();
-    let ffmpeg = ffmpeg.to_string();
     thread::spawn(move || {
+        if let Err(e) = fs::create_dir_all(&dir) {
+            eprintln!("downloading {}: {e}", s.format_id);
+            return;
+        }
+        if s.is_hls() {
+            match crate::hls::start(&s, &dir) {
+                Ok(c) => *l.hls.lock().unwrap() = Some(c),
+                Err(e) => eprintln!("downloading {}: {e:#}; it plays from its server", s.format_id),
+            }
+            return;
+        }
         let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();
         let begun = std::time::Instant::now();
-        let r = fs::create_dir_all(&dir).map_err(anyhow::Error::from).and_then(|_| {
-            if s.is_hls() {
-                download_hls(&ffmpeg, &s, &path)
-            } else {
-                download(&agent, &s, &path)
-            }
-        });
-        match r {
+        match download(&agent, &s, &path) {
             Ok(()) => {
                 let mb = fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
                 eprintln!("downloaded {} ({mb:.0} MB in {:.0} s), seeks read it from the disk now", s.format_id, begun.elapsed().as_secs_f64());
-                *l.0.lock().unwrap() = Some(path);
+                *l.file.lock().unwrap() = Some(path);
             }
             Err(e) => eprintln!("downloading {}: {e:#}; seeks keep reading from its server", s.format_id),
         }

@@ -3,6 +3,7 @@
 mod cache;
 mod dial;
 mod didl;
+mod hls;
 mod lounge;
 mod receiver;
 mod renderer;

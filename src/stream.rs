@@ -108,12 +108,32 @@ impl Item {
 }
 
 fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, start: Duration) {
-    if let Some(p) = local.path() {
+    let seek = |args: &mut Vec<String>| {
         if !start.is_zero() {
             args.extend(["-ss".into(), format!("{:.3}", start.as_secs_f64())]);
         }
+    };
+    if let Some(p) = local.path() {
+        seek(args);
         args.extend(["-i".into(), p.to_string_lossy().into_owned()]);
         return;
+    }
+    if let Some(c) = local.hls() {
+        c.hint(start.as_secs_f64());
+        if let Ok(p) = c.playlist_file() {
+            // the downloaded segments from the disk, the rest from the server
+            for a in ["-protocol_whitelist", "file,http,https,tcp,tls,crypto", "-http_persistent", "0"] {
+                args.push(a.into());
+            }
+            seek(args);
+            args.extend(["-i".into(), p.to_string_lossy().into_owned()]);
+            return;
+        }
+    }
+    if s.is_hls() {
+        // a new connection a segment: one kept open while paused is closed
+        // by the server, and reading on from it stalled the video
+        args.extend(["-http_persistent".into(), "0".into()]);
     }
     // as yt-dlp fetches it
     if let Some(ua) = s.headers.get("User-Agent") {

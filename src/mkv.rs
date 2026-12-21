@@ -411,10 +411,15 @@ impl ClusterStream {
             if k >= self.layout.clusters {
                 return;
             }
-            self.current = Some((k, b.time, Vec::new()));
+            // the cluster's time its Cue's: blocks before it (subtitles
+            // ffmpeg gives from before a seek, a key frame a little early)
+            // at negative times in it
+            self.current = Some((k, boundary(k), Vec::new()));
         }
         if let Some((_, ctime, blocks)) = self.current.as_mut() {
-            let rel = (b.time - *ctime).clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+            let Ok(rel) = i16::try_from(b.time - *ctime) else {
+                return; // too far from the cluster's time to be in it
+            };
             let mut bytes = b.bytes;
             bytes[b.rel_at..b.rel_at + 2].copy_from_slice(&rel.to_be_bytes());
             blocks.extend(bytes);

@@ -67,6 +67,21 @@ pub struct Item {
 }
 
 impl Item {
+    /// Downloads the streams into `dir` in the background (see cache).
+    pub fn download(&self, dir: &std::path::Path, ffmpeg: &str) {
+        crate::cache::start(&self.choice.video, dir, ffmpeg, &self.local_video);
+        if let Some(a) = &self.choice.audio {
+            crate::cache::start(a, dir, ffmpeg, &self.local_audio);
+        }
+    }
+
+    /// Whether a range from `offset` is only a renderer looking at the end
+    /// (TVs read the last bytes when they start a video): the last two
+    /// seconds, served as null packets without opening the source.
+    pub fn is_end(&self, offset: u64) -> bool {
+        time_at(self.rate, offset).as_secs_f64() >= self.choice.duration - 2.0
+    }
+
     pub fn new(choice: Choice) -> Item {
         let rate = mux_rate(choice.kbps());
         let size = size(rate, choice.duration);
@@ -196,6 +211,31 @@ impl Read for RangeReader {
         };
         self.left -= n as u64;
         *self.sent.lock().unwrap() += n as u64;
+        Ok(n)
+    }
+}
+
+/// `n` bytes of MPEG-TS null packets.
+pub struct NullPackets {
+    left: u64,
+    at: u64,
+}
+
+impl NullPackets {
+    pub fn new(n: u64) -> NullPackets {
+        NullPackets { left: n, at: 0 }
+    }
+}
+
+impl Read for NullPackets {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = buf.len().min(self.left as usize);
+        for (i, b) in buf[..n].iter_mut().enumerate() {
+            let p = ((self.at + i as u64) % TS_PACKET) as usize;
+            *b = if p < 4 { NULL_PACKET[p] } else { 0xFF };
+        }
+        self.at += n as u64;
+        self.left -= n as u64;
         Ok(n)
     }
 }

@@ -15,6 +15,11 @@ use crate::ytdlp::Stream;
 /// The size of the ranges a stream is fetched in: servers (YouTube's) slow
 /// down a single long request.
 const CHUNK: u64 = 10 * 1024 * 1024;
+/// How many times faster than it plays a stream is downloaded: gently, one
+/// connection at a modest rate, as a player would, so that YouTube doesn't
+/// take it for a robot (it refused segments when castrelay fetched them at
+/// full speed alongside the stream).
+pub const READ_RATE: f64 = 3.0;
 const TRIES: u32 = 5;
 
 /// The folder streams are downloaded to: castrelay's in the temporary
@@ -52,6 +57,9 @@ fn fetch_range(agent: &ureq::Agent, s: &Stream, from: u64, to: u64) -> anyhow::R
 }
 
 fn download(agent: &ureq::Agent, s: &Stream, path: &Path) -> anyhow::Result<()> {
+    let begun = std::time::Instant::now();
+    // bytes a second at READ_RATE (none when the bitrate isn't known)
+    let pace = (s.kbps > 0.0).then(|| s.kbps * 1000.0 / 8.0 * READ_RATE);
     let part = path.with_extension("part");
     let mut f = File::create(&part)?;
     let mut at = 0u64;
@@ -78,6 +86,12 @@ fn download(agent: &ureq::Agent, s: &Stream, path: &Path) -> anyhow::Result<()> 
         }
         f.write_all(&buf)?;
         at += buf.len() as u64;
+        if let Some(p) = pace {
+            let due = Duration::from_secs_f64(at as f64 / p);
+            if let Some(wait) = due.checked_sub(begun.elapsed()) {
+                thread::sleep(wait);
+            }
+        }
         if total.is_none() && (buf.len() as u64) < CHUNK {
             break; // a server not saying the total: a short range is the end
         }
@@ -96,6 +110,8 @@ fn download_hls(ffmpeg: &str, s: &Stream, path: &Path) -> anyhow::Result<()> {
     if let Some(ua) = s.headers.get("User-Agent") {
         args.extend(["-user_agent".into(), ua.clone()]);
     }
+    // at READ_RATE times its speed, after the first seconds at full speed
+    args.extend(["-readrate".into(), READ_RATE.to_string(), "-readrate_initial_burst".into(), "10".into()]);
     args.extend(["-i".into(), s.url.clone(), "-map".into(), "0:v?".into(), "-map".into(), "0:a?".into(), "-c".into(), "copy".into(), "-f".into(), "mp4".into()]);
     args.push(part.to_string_lossy().into_owned());
     let status = std::process::Command::new(ffmpeg).args(&args).stdin(std::process::Stdio::null()).status()?;
@@ -108,8 +124,7 @@ fn download_hls(ffmpeg: &str, s: &Stream, path: &Path) -> anyhow::Result<()> {
 
 /// Downloads `s` into `dir` in the background (HLS through ffmpeg); the
 /// copy's path is set when it is complete.
-pub fn start(s: &Stream, dir: &Path, ffmpeg: &str) -> Local {
-    let local = Local::default();
+pub fn start(s: &Stream, dir: &Path, ffmpeg: &str, local: &Local) {
     let l = local.clone();
     let s = s.clone();
     let ext = if s.is_hls() { "mp4" } else { "stream" };
@@ -135,7 +150,6 @@ pub fn start(s: &Stream, dir: &Path, ffmpeg: &str) -> Local {
             Err(e) => eprintln!("downloading {}: {e:#}; seeks keep reading from its server", s.format_id),
         }
     });
-    local
 }
 
 fn sanitize(s: &str) -> String {

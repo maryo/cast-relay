@@ -92,6 +92,8 @@ struct Playing {
 
 struct State {
     playing: Option<Playing>,
+    /// The current video's item, to download once it plays.
+    item: Option<Item>,
     /// The folder of the current video's downloads.
     dir: Option<PathBuf>,
 }
@@ -228,17 +230,14 @@ impl Ctx {
         );
         let duration = choice.duration;
         let title = choice.title.clone();
-        let mut item = Item::new(choice);
+        let item = Item::new(choice);
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
-        item.local_video = cache::start(&item.choice.video, &dir, &self.opts.ffmpeg);
-        if let Some(a) = &item.choice.audio {
-            item.local_audio = cache::start(a, &dir, &self.opts.ffmpeg);
-        }
-        self.server.set(item);
+        self.server.set(item.clone());
         let stream_url = self.server.url_for(self.renderer_ip)?;
         {
             let mut st = self.state.lock().unwrap();
             st.dir = Some(dir);
+            st.item = Some(item);
             if let Some(p) = st.playing.as_mut() {
                 p.duration = duration;
                 p.stream_url = stream_url.clone();
@@ -255,6 +254,7 @@ impl Ctx {
         let dir = {
             let mut st = self.state.lock().unwrap();
             st.playing = None;
+            st.item = None;
             st.dir.take()
         };
         self.server.clear();
@@ -282,6 +282,8 @@ impl Ctx {
         let mut ended = false;
         let now = {
             let mut st = self.state.lock().unwrap();
+            let st_item = st.item.clone();
+            let st_dir = st.dir.clone();
             let Some(p) = st.playing.as_mut() else { return };
             match t.state.as_str() {
                 "PLAYING" => {
@@ -289,6 +291,10 @@ impl Ctx {
                     if !p.started {
                         p.started = true;
                         seek = p.seek_to.take();
+                        // the streams on the disk once it plays, for quick seeks
+                        if let (Some(item), Some(dir)) = (&st_item, &st_dir) {
+                            item.download(dir, &self.opts.ffmpeg);
+                        }
                     }
                 }
                 "PAUSED_PLAYBACK" => p.status = status::PAUSED,
@@ -351,7 +357,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
         agent,
         server,
         session: session.clone(),
-        state: Mutex::new(State { playing: None, dir: None }),
+        state: Mutex::new(State { playing: None, item: None, dir: None }),
         opts,
         renderer_ip,
     });

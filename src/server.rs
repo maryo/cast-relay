@@ -101,6 +101,13 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         );
         return;
     }
+    if item.is_end(start) {
+        eprintln!("{remote} {} (the end: null packets)", range.as_deref().unwrap_or("all"));
+        let r = Response::new(status.into(), headers, stream::NullPackets::new(length), Some(length as usize), None)
+            .with_chunked_threshold(usize::MAX);
+        let _ = req.respond(r);
+        return;
+    }
     let at = stream::time_at(item.rate, start);
     eprintln!("{remote} {} from {:.1} s ({} bytes)", range.as_deref().unwrap_or("all"), at.as_secs_f64(), length);
     let reader = match RangeReader::start(ffmpeg, &item, start, length) {

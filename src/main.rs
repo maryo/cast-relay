@@ -138,17 +138,14 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
         choice.audio.as_ref().map(|a| format!(", audio {} ({})", a.format_id, a.acodec)).unwrap_or_default(),
         choice.duration
     );
-    let mut item = stream::Item::new(choice);
+    let item = stream::Item::new(choice);
     eprintln!("stream at {:.1} Mbit/s, {} bytes", item.rate as f64 / 1e6, item.size);
-    // the streams on the disk while it plays, for quick seeks
+    // the streams on the disk once it plays, for quick seeks
     let root = cache::root();
     cache::clean(&root);
     let dir = root.join(std::process::id().to_string());
-    item.local_video = cache::start(&item.choice.video, &dir, &ffmpeg);
-    if let Some(a) = &item.choice.audio {
-        item.local_audio = cache::start(a, &dir, &ffmpeg);
-    }
-    let server = server::StreamServer::start(port, ffmpeg, None)?;
+    let downloads = item.clone();
+    let server = server::StreamServer::start(port, ffmpeg.clone(), None)?;
     let ip = r.ip().context("the renderer's address")?;
     let stream_url = server.url_for(ip)?;
     let title = item.choice.title.clone();
@@ -169,7 +166,12 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
             break;
         }
         match t.state.as_str() {
-            "PLAYING" | "PAUSED_PLAYBACK" => played = true,
+            "PLAYING" | "PAUSED_PLAYBACK" => {
+                if !played {
+                    downloads.download(&dir, &ffmpeg);
+                }
+                played = true
+            }
             "STOPPED" | "NO_MEDIA_PRESENT" if played => break,
             _ => {}
         }
@@ -205,14 +207,11 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Serve { max_height, port, ffmpeg, video } => {
             let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, max_height)?;
-            let mut item = stream::Item::new(choice);
+            let item = stream::Item::new(choice);
             let root = cache::root();
             cache::clean(&root);
             let dir = root.join(std::process::id().to_string());
-            item.local_video = cache::start(&item.choice.video, &dir, &ffmpeg);
-            if let Some(a) = &item.choice.audio {
-                item.local_audio = cache::start(a, &dir, &ffmpeg);
-            }
+            item.download(&dir, &ffmpeg);
             let server = server::StreamServer::start(port, ffmpeg, None)?;
             eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
             server.set(item);

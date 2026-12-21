@@ -190,7 +190,10 @@ fn ffmpeg_on_path() -> bool {
 /// Runs ffmpeg -version: its first line and its path.
 fn check_ffmpeg(program: &str) -> FfmpegCheck {
     use std::os::windows::process::CommandExt;
-    let program = if program.trim().is_empty() { "ffmpeg" } else { program.trim() };
+    // the one run: beside this program first (see tools)
+    let resolved = crate::tools::ffmpeg(program);
+    let program = resolved.to_string_lossy().to_string();
+    let program = program.as_str();
     let out = std::process::Command::new(program).arg("-version").creation_flags(0x0800_0000).output();
     match out {
         Ok(o) if o.status.success() => {
@@ -199,13 +202,14 @@ fn check_ffmpeg(program: &str) -> FfmpegCheck {
             // "ffmpeg version 7.1.1-full_build-www.gyan.dev Copyright …" or a
             // nightly "N-118023-g6b2a…": the version, a builder's suffix off
             let version = first.split_whitespace().nth(2).unwrap_or("").trim_end_matches("-www.gyan.dev").trim_end_matches("-full_build").trim_end_matches("-essentials_build");
-            let path = std::process::Command::new("where.exe")
+            let path = if resolved.is_absolute() { Some(program.to_string()) } else { None };
+            let path = path.or_else(|| std::process::Command::new("where.exe")
                 .arg(program)
                 .creation_flags(0x0800_0000)
                 .output()
                 .ok()
                 .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|l| l.trim().to_string()))
-                .filter(|p| !p.is_empty())
+                .filter(|p| !p.is_empty()))
                 .unwrap_or_else(|| program.to_string());
             FfmpegCheck::Found(format!("ffmpeg {version} ({path})"))
         }
@@ -354,6 +358,11 @@ enum Msg {
     FfmpegBrowse,
     FfmpegCheckNow(u32),
     FfmpegChecked(u32, FfmpegCheck, bool),
+    /// ffmpeg missing: downloaded (its progress shown), or picked.
+    FfmpegDownload,
+    FfmpegTick,
+    FfmpegDownloaded(Result<(), String>),
+    FfmpegPick,
     LogLevel(Option<usize>),
     Save,
     Saved(Result<(), String>),
@@ -407,6 +416,10 @@ struct MainWindow {
     ffmpeg_task: Option<ComponentTask>,
     /// Plain "ffmpeg" runs too (offered when a path is set).
     ffmpeg_on_path: bool,
+    /// ffmpeg being downloaded: bytes done and in all.
+    ffmpeg_download: Option<std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>>,
+    ffmpeg_download_task: Option<ComponentTask>,
+    ffmpeg_tick: Option<ComponentTimer>,
     /// What the firewall does to Cast Relay (None: being found out); the
     /// networks picked while its dialog is open.
     firewall: Option<Result<service::Firewall, String>>,
@@ -609,6 +622,9 @@ impl Component for MainWindow {
             ffmpeg_timer: None,
             ffmpeg_task: None,
             ffmpeg_on_path: false,
+            ffmpeg_download: None,
+            ffmpeg_download_task: None,
+            ffmpeg_tick: None,
             firewall: None,
             firewall_task: None,
             firewall_dialog: None,
@@ -628,6 +644,10 @@ impl Component for MainWindow {
         me.search(context);
         me.update(Msg::FfmpegCheckNow(0), context);
         me.check_firewall(context);
+        // for testing the look: CAST_RELAY_FFMPEG=downloading
+        if std::env::var("CAST_RELAY_FFMPEG").as_deref() == Ok("downloading") {
+            me.ffmpeg_download = Some(std::sync::Arc::new((std::sync::atomic::AtomicU64::new(41_800_000), std::sync::atomic::AtomicU64::new(92_952_805))));
+        }
         me.networks_task = Some(context.spawn_background(|_| Msg::Networks(crate::netid::named())));
         me
     }
@@ -818,6 +838,40 @@ impl Component for MainWindow {
                     self.ffmpeg_edit += 1;
                     self.ffmpeg_check = FfmpegCheck::Checking;
                     self.ffmpeg_timer = Some(context.set_timeout(Duration::from_millis(700), Msg::FfmpegCheckNow(self.ffmpeg_edit)));
+                }
+            }
+            Msg::FfmpegDownload => {
+                let progress = std::sync::Arc::new((std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)));
+                self.ffmpeg_download = Some(progress.clone());
+                self.ffmpeg_download_task = Some(context.spawn_background(move |_| {
+                    let r = crate::tools::download_ffmpeg(&|done, total| {
+                        progress.0.store(done, Ordering::Relaxed);
+                        progress.1.store(total, Ordering::Relaxed);
+                    });
+                    Msg::FfmpegDownloaded(r.map(|_| ()).map_err(|e| format!("{e:#}")))
+                }));
+                self.ffmpeg_tick = Some(context.set_timeout(Duration::from_millis(400), Msg::FfmpegTick));
+            }
+            // the progress shown again while downloading
+            Msg::FfmpegTick => {
+                if self.ffmpeg_download.is_some() {
+                    self.ffmpeg_tick = Some(context.set_timeout(Duration::from_millis(400), Msg::FfmpegTick));
+                }
+            }
+            Msg::FfmpegDownloaded(r) => {
+                self.ffmpeg_download = None;
+                self.ffmpeg_tick = None;
+                if let Err(e) = r {
+                    self.error = Some(format!("{} {e}", tr("ffmpeg se nepodařilo stáhnout:", "ffmpeg couldn't be downloaded:")));
+                }
+                self.ffmpeg_edit += 1;
+                self.update(Msg::FfmpegCheckNow(self.ffmpeg_edit), context);
+            }
+            // picked: kept at once (nothing plays without it)
+            Msg::FfmpegPick => {
+                if let Some(p) = pick_program(tr("Vyberte ffmpeg.exe", "Pick ffmpeg.exe"), None) {
+                    self.update(Msg::Ffmpeg(p.display().to_string()), context);
+                    self.update(Msg::Save, context);
                 }
             }
             Msg::FfmpegBrowse => {
@@ -1127,6 +1181,13 @@ impl MainWindow {
                 .children((
                     strip(grid(rows, service_rows), None),
                     strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), if firewall_ok { None } else { Some(red) }),
+                    // no ffmpeg: nothing plays; downloaded or picked here
+                    // as high with the bar as with the buttons; white while
+                    // being put right
+                    match self.ffmpeg_strip(context) {
+                        Some(cells) => strip(grid(cells, vec![GridLength::Auto]).min_height(32.0), if self.ffmpeg_download.is_some() { None } else { Some(red) }).into(),
+                        None => View::from(Border::new()),
+                    },
                 ))
                 .into()
         } else {
@@ -1238,6 +1299,77 @@ impl MainWindow {
             );
         }
         cells
+    }
+
+    /// ffmpeg missing (or being downloaded): the strip's cells; None when found.
+    fn ffmpeg_strip(&self, context: &ViewContext<Self>) -> Option<Vec<View>> {
+        let downloading = self.ffmpeg_download.as_ref().map(|p| (p.0.load(Ordering::Relaxed), p.1.load(Ordering::Relaxed)));
+        if downloading.is_none() && !matches!(self.ffmpeg_check, FfmpegCheck::Missing(_)) {
+            return None;
+        }
+        let icon: View = if downloading.is_some() {
+            ProgressRing::new().is_active(true).width(16.0).height(16.0).into()
+        } else {
+            FontIcon::new().glyph("\u{E7BA}").font_size(16.0).foreground(ThemeBrush::SystemCritical).margin(Thickness::new(0.0, 3.0, 0.0, 0.0)).into()
+        };
+        let text = match downloading {
+            Some((done, total)) if total > 0 => format!(
+                "{} {} % ({} / {} MB)",
+                tr("Stahuji ffmpeg…", "Downloading ffmpeg…"),
+                done * 100 / total,
+                done / 1_000_000,
+                total / 1_000_000
+            ),
+            Some((done, _)) => format!("{} {} MB", tr("Stahuji ffmpeg…", "Downloading ffmpeg…"), done / 1_000_000),
+            None => tr("Chybí ffmpeg: bez něj se video nepřehraje.", "ffmpeg is missing: nothing plays without it.").to_string(),
+        };
+        let mut cells: Vec<View> = vec![
+            Border::new().vertical_alignment(VerticalAlignment::Center).content(icon).into(),
+            TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center).into(),
+        ];
+        // downloading: a bar where the buttons were
+        if let Some((done, total)) = downloading {
+            cells.push(
+                ProgressBar::new()
+                    .grid_column(2)
+                    .width(2.0 * RIGHT_BUTTON + 8.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .maximum(total.max(1) as f64)
+                    .value(done as f64)
+                    .is_indeterminate(total == 0)
+                    .into(),
+            );
+        }
+        if downloading.is_none() {
+            cells.push(
+                StackPanel::new()
+                    .grid_column(2)
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .children((
+                        Button::new()
+                            .min_width(RIGHT_BUTTON)
+                            .style(ButtonStyle::Accent)
+                            .content(tr("Stáhnout", "Download"))
+                            .on_click(context.callback(|()| Msg::FfmpegDownload))
+                            .tip(wrap(
+                                tr(
+                                    "Stáhne ffmpeg (sestavení BtbN pro Windows, odkazované z ffmpeg.org, asi 93 MB) do složky ffmpeg vedle Cast Relay.",
+                                    "Downloads ffmpeg (BtbN's Windows build, linked from ffmpeg.org, about 93 MB) into the ffmpeg folder beside Cast Relay.",
+                                ),
+                                50,
+                            )),
+                        Button::new()
+                            .min_width(RIGHT_BUTTON)
+                            .content(tr("Vybrat…", "Choose…"))
+                            .on_click(context.callback(|()| Msg::FfmpegPick))
+                            .tip(tr("Vybrat ffmpeg.exe, který už máte", "Pick an ffmpeg.exe you have")),
+                    ))
+                    .into(),
+            );
+        }
+        Some(cells)
     }
 
     /// The networks to let Cast Relay in on, as dms's window asks.
@@ -1567,7 +1699,6 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Zvuk", "Audio"), 4),
             CheckBox::new()
                 .grid_row(4)
                 .grid_column(1)
@@ -1676,7 +1807,7 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Program ffmpeg", "ffmpeg program"), 1),
+            heading(tr("Převod videa (ffmpeg)", "Video conversion (ffmpeg)"), 1),
             Grid::new()
                 .grid_row(1)
                 .grid_column(1)

@@ -21,6 +21,7 @@ mod soap;
 mod stream;
 mod subtitles;
 mod time;
+mod tools;
 mod upnext;
 mod ytdlp;
 
@@ -340,7 +341,7 @@ fn main() -> anyhow::Result<()> {
             let c = settings.over(load_config(&cli.config)?);
             // without ffmpeg nothing plays: said at once, not when a video
             // is to
-            match std::process::Command::new(&c.ffmpeg).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
+            match std::process::Command::new(crate::tools::ffmpeg(&c.ffmpeg)).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
                 Ok(s) if s.success() => {}
                 Ok(_) => crate::error!("ffmpeg ({}) fails: videos can't be converted, nothing will play", c.ffmpeg),
                 Err(e) => crate::error!("no ffmpeg ({}): {e}; videos can't be converted, nothing will play (set ffmpeg in the config)", c.ffmpeg),

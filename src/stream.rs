@@ -528,7 +528,7 @@ pub struct RangeReader {
 
 impl RangeReader {
     pub fn start(ffmpeg: &str, item: &Item, from: u64, length: u64) -> io::Result<RangeReader> {
-        let mut child = Command::new(ffmpeg)
+        let mut child = Command::new(crate::tools::ffmpeg(ffmpeg))
             .args(ffmpeg_args(item, time_at(item.rate, from)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

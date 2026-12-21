@@ -46,9 +46,9 @@ impl StreamServer {
         let it = item.clone();
         thread::spawn(move || {
             for req in server.incoming_requests() {
-                // only the local network (as dms's default allowed networks)
-                if !req.remote_addr().is_some_and(|a| local(a.ip())) {
-                    crate::info!("refused {} (not on the local network)", req.remote_addr().map(|a| a.to_string()).unwrap_or_default());
+                // only the clients allowed (local networks by default)
+                if !req.remote_addr().is_some_and(|a| allowed(a.ip())) {
+                    crate::info!("refused {} (not allowed: allowed_ips)", req.remote_addr().map(|a| a.to_string()).unwrap_or_default());
                     let _ = req.respond(Response::empty(403));
                     continue;
                 }
@@ -179,6 +179,57 @@ fn item_count(req: &tiny_http::Request) -> u64 {
     req.url().trim_start_matches("/stream/").split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
+/// The clients allowed (config: allowed_ips), as networks: an address
+/// and the length of its prefix. Not set: those of local networks.
+static ALLOWED: std::sync::OnceLock<Vec<(std::net::IpAddr, u8)>> = std::sync::OnceLock::new();
+
+/// Sets the clients allowed: IP addresses and CIDR ranges ("192.168.1.0/24",
+/// "0.0.0.0/0, ::/0" for all); empty: those of local networks. Wrong ones
+/// are said and left out.
+pub fn set_allowed(list: &[String]) {
+    let nets: Vec<(std::net::IpAddr, u8)> = list
+        .iter()
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| {
+            let (ip, len) = s.split_once('/').unwrap_or((s, ""));
+            let ip: std::net::IpAddr = ip.trim().parse().ok().or_else(|| {
+                crate::error!("allowed_ips: {s} is no IP address or range");
+                None
+            })?;
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            let len = if len.is_empty() { max } else { len.trim().parse().ok().filter(|l| *l <= max)? };
+            Some((ip, len))
+        })
+        .collect();
+    if !nets.is_empty() {
+        let _ = ALLOWED.set(nets);
+    }
+}
+
+/// Whether the client may be served: in allowed_ips, else on a local
+/// network.
+pub fn allowed(ip: std::net::IpAddr) -> bool {
+    let ip = match ip {
+        std::net::IpAddr::V6(v) => v.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(ip),
+        _ => ip,
+    };
+    match ALLOWED.get() {
+        None => local(ip),
+        Some(nets) => nets.iter().any(|(net, len)| in_net(ip, *net, *len)),
+    }
+}
+
+fn in_net(ip: std::net::IpAddr, net: std::net::IpAddr, len: u8) -> bool {
+    let (a, b, bits) = match (ip, net) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => (u128::from(u32::from(a)) << 96, u128::from(u32::from(b)) << 96, len),
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) => (u128::from(a), u128::from(b), len),
+        _ => return false,
+    };
+    bits == 0 || (a ^ b) >> (128 - u32::from(bits)) == 0
+}
+
 /// An address on a local network: private, shared (CGNAT), link-local or
 /// loopback, IPv4 or IPv6 (as dms's default allowed networks).
 pub fn local(ip: std::net::IpAddr) -> bool {
@@ -292,6 +343,15 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn networks() {
+        assert!(super::in_net("192.168.1.13".parse().unwrap(), "192.168.1.0".parse().unwrap(), 24));
+        assert!(!super::in_net("192.168.2.13".parse().unwrap(), "192.168.1.0".parse().unwrap(), 24));
+        assert!(super::in_net("8.8.8.8".parse().unwrap(), "0.0.0.0".parse().unwrap(), 0));
+        assert!(super::in_net("fd00::5".parse().unwrap(), "fc00::".parse().unwrap(), 7));
+        assert!(!super::in_net("::1".parse().unwrap(), "0.0.0.0".parse().unwrap(), 0));
+    }
+
     #[test]
     fn local_addresses() {
         for a in ["192.168.1.13", "10.1.2.3", "172.20.0.1", "100.64.0.9", "169.254.1.1", "127.0.0.1", "::1", "fe80::1", "fd00::5", "::ffff:192.168.1.5"] {

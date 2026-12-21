@@ -61,6 +61,11 @@ pub struct Config {
     /// What the log has: "error", "info" (what happens) or "debug" (what
     /// goes on all the time too).
     pub log_level: String,
+    /// The clients allowed: IP addresses and CIDR ranges ("192.168.1.0/24";
+    /// all: "0.0.0.0/0", "::/0"). Empty: those of local networks (private,
+    /// shared and link-local addresses, this computer), not the internet's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_ips: Vec<String>,
 }
 
 impl Default for Config {
@@ -80,6 +85,7 @@ impl Default for Config {
             port: 18100,
             ffmpeg: "ffmpeg".into(),
             log_level: "info".into(),
+            allowed_ips: Vec::new(),
         }
     }
 }

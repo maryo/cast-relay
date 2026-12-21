@@ -52,6 +52,45 @@ pub fn log_path() -> PathBuf {
     folder().join(format!("{NAME}.err.log"))
 }
 
+/// Networks as Windows' firewall has them (its profiles).
+pub const DOMAIN: u8 = 1;
+pub const PRIVATE: u8 = 2;
+pub const PUBLIC: u8 = 4;
+
+/// What the firewall does to Cast Relay: the kinds of the networks the
+/// computer is on, those the firewall is on for, those its rules let Cast
+/// Relay in on and those they block it on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Firewall {
+    pub current: u8,
+    pub enabled: u8,
+    pub allowed: u8,
+    pub blocked: u8,
+}
+
+impl Firewall {
+    /// Let in on every network the computer is on.
+    pub fn lets_in(&self) -> bool {
+        let guarded = self.current & self.enabled;
+        guarded & !self.allowed == 0 && guarded & self.blocked == 0
+    }
+}
+
+/// Profiles as netsh and PowerShell name them.
+pub fn profile_names(p: u8) -> Vec<&'static str> {
+    [(DOMAIN, "domain"), (PRIVATE, "private"), (PUBLIC, "public")].iter().filter(|(b, _)| p & b != 0).map(|(_, n)| *n).collect()
+}
+
+pub fn parse_profiles(s: &str) -> u8 {
+    s.split([',', ' ']).map(|w| match w.trim().to_ascii_lowercase().as_str() {
+        "domain" | "domainauthenticated" => DOMAIN,
+        "private" => PRIVATE,
+        "public" => PUBLIC,
+        "any" | "all" => DOMAIN | PRIVATE | PUBLIC,
+        _ => 0,
+    }).fold(0, |a, b| a | b)
+}
+
 /// The hidden options of the instance run as an administrator.
 #[derive(Default)]
 pub struct Elevated {
@@ -74,7 +113,10 @@ mod other {
     pub fn state() -> Result<State> {
         Ok(State::NotInstalled)
     }
-    pub fn run(_action: &str, _elevated: Elevated) -> Result<()> {
+    pub fn firewall() -> Result<Firewall> {
+        bail!("no firewall here")
+    }
+    pub fn run(_action: &str, _value: Option<&str>, _elevated: Elevated) -> Result<()> {
         bail!("the service is only on Windows so far")
     }
 }
@@ -170,6 +212,63 @@ mod windows_impl {
         s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
     }
 
+    /// What the firewall does to this program (PowerShell's NetSecurity).
+    pub fn firewall() -> Result<Firewall> {
+        let exe = std::env::current_exe().context("cannot find cast-relay.exe")?;
+        let script = format!(
+            "$ErrorActionPreference = 'SilentlyContinue'; \
+             $c = @(Get-NetConnectionProfile | ForEach-Object {{ $_.NetworkCategory.ToString() }}); \
+             $e = @(Get-NetFirewallProfile | Where-Object {{ $_.Enabled -eq 'True' }} | ForEach-Object {{ $_.Name }}); \
+             $r = @(Get-NetFirewallApplicationFilter -Program '{}' | Get-NetFirewallRule | \
+                 Where-Object {{ $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' }} | \
+                 ForEach-Object {{ $_.Action.ToString() + ':' + $_.Profile.ToString() }}); \
+             (($c -join ','), ($e -join ','), ($r -join ';')) -join '|'",
+            exe.display().to_string().replace('\'', "''")
+        );
+        let out = command("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let parts: Vec<&str> = text.split('|').collect();
+        if parts.len() != 3 {
+            bail!("the firewall's settings can't be read: {text}");
+        }
+        let mut fw = Firewall { current: parse_profiles(parts[0]), enabled: parse_profiles(parts[1]), ..Default::default() };
+        for rule in parts[2].split(';').filter(|r| !r.is_empty()) {
+            let (action, profiles) = rule.split_once(':').unwrap_or((rule, ""));
+            let p = parse_profiles(profiles);
+            if action.eq_ignore_ascii_case("allow") { fw.allowed |= p } else { fw.blocked |= p }
+        }
+        Ok(fw)
+    }
+
+    /// The firewall's rule for this program made anew for the networks, as
+    /// an administrator: from the local subnet only (even on a public
+    /// network); none for none.
+    fn set_firewall(profiles: u8) -> Result<()> {
+        let exe = std::env::current_exe().context("cannot find cast-relay.exe")?;
+        // the rule of the old name goes too
+        let _ = command("netsh.exe", &["advfirewall", "firewall", "delete", "rule", "name=castrelay"]);
+        let _ = command("netsh.exe", &["advfirewall", "firewall", "delete", "rule", &format!("name={DISPLAY}")]);
+        if profiles == 0 {
+            return Ok(());
+        }
+        must(
+            "netsh.exe",
+            &[
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &format!("name={DISPLAY}"),
+                "dir=in",
+                "action=allow",
+                &format!("program={}", exe.display()),
+                &format!("profile={}", profile_names(profiles).join(",")),
+                "remoteip=localsubnet",
+                "enable=yes",
+            ],
+        )
+    }
+
     /// Installs the service, as an administrator: the folder (the system,
     /// administrators, LocalService and the user), the user's config and
     /// state.json copied there when it has none, the wrapper and its
@@ -237,27 +336,11 @@ mod windows_impl {
             };
             must("sc.exe", &["sdset", NAME, &sd])?;
         }
-        // the firewall lets the TV and phones in (the network may be
-        // public); the rule of the old name goes
-        let _ = command("netsh.exe", &["advfirewall", "firewall", "delete", "rule", "name=castrelay"]);
-        let _ = command("netsh.exe", &["advfirewall", "firewall", "delete", "rule", &format!("name={DISPLAY}")]);
-        must(
-            "netsh.exe",
-            &[
-                "advfirewall",
-                "firewall",
-                "add",
-                "rule",
-                &format!("name={DISPLAY}"),
-                "dir=in",
-                "action=allow",
-                &format!("program={}", exe.display()),
-                "profile=private,public",
-                // only from the network the computer is on, even a public one
-                "remoteip=localsubnet",
-                "enable=yes",
-            ],
-        )?;
+        // the firewall lets in private networks and the one the computer
+        // is on (a public one, maybe), from the local subnet only; the
+        // window changes that
+        let here = super::firewall().map(|f| f.current).unwrap_or(0);
+        set_firewall(PRIVATE | here)?;
         must("sc.exe", &["start", NAME])?;
         wait_for(State::Running)
     }
@@ -316,12 +399,16 @@ mod windows_impl {
 
     /// This program again as an administrator (Windows asks), for the
     /// action; its error comes back through a file.
-    fn run_elevated(action: &str, sid: &str, from: Option<&Path>) -> Result<()> {
+    fn run_elevated(action: &str, sid: &str, from: Option<&Path>, value: Option<&str>) -> Result<()> {
         let exe = std::env::current_exe().context("cannot find cast-relay.exe")?;
         let error_file = std::env::temp_dir().join(format!("{NAME}-{}.err", std::process::id()));
         let _ = std::fs::remove_file(&error_file);
         let quote = |s: &str| format!("\"{s}\"");
-        let mut args = vec!["service".to_string(), action.to_string(), "--user-sid".into(), sid.into()];
+        let mut args = vec!["service".to_string(), action.to_string()];
+        if let Some(v) = value {
+            args.push(v.to_string());
+        }
+        args.extend(["--user-sid".into(), sid.into()]);
         args.extend(["--error-file".into(), quote(&error_file.display().to_string())]);
         if let Some(from) = from {
             args.extend(["--from".into(), quote(&from.display().to_string())]);
@@ -350,7 +437,7 @@ mod windows_impl {
 
     /// The action: install, uninstall, start, stop, restart, status. Not as
     /// an administrator, those that need it run this program again as one.
-    pub fn run(action: &str, elevated: Elevated) -> Result<()> {
+    pub fn run(action: &str, value: Option<&str>, elevated: Elevated) -> Result<()> {
         let result = (|| -> Result<()> {
             match action {
                 "status" => {
@@ -360,13 +447,25 @@ mod windows_impl {
                 "install" | "uninstall" => {
                     let from = elevated.from.clone().or_else(|| Some(crate::config::dir()));
                     if !is_admin() {
-                        return run_elevated(action, &user_sid()?, from.as_deref());
+                        return run_elevated(action, &user_sid()?, from.as_deref(), None);
                     }
                     let sid = match &elevated.user_sid {
                         Some(s) => s.clone(),
                         None => user_sid()?,
                     };
                     if action == "install" { install(&sid, from.as_deref()) } else { uninstall() }
+                }
+                "firewall" => {
+                    let profiles = parse_profiles(value.unwrap_or(""));
+                    if value.is_none_or(|v| profiles == 0 && !v.trim().eq_ignore_ascii_case("none")) {
+                        bail!("firewall: the networks to let Cast Relay in on: private, public, domain (comma-separated), or none");
+                    }
+                    if !is_admin() {
+                        let names = profile_names(profiles).join(",");
+                        let value = if names.is_empty() { "none" } else { names.as_str() };
+                        return run_elevated(action, &user_sid()?, None, Some(value));
+                    }
+                    set_firewall(profiles)
                 }
                 "start" | "stop" | "restart" => {
                     if super::state()? == State::NotInstalled {
@@ -378,9 +477,9 @@ mod windows_impl {
                     if is_admin() {
                         bail!("access denied");
                     }
-                    run_elevated(action, &user_sid()?, None)
+                    run_elevated(action, &user_sid()?, None, None)
                 }
-                _ => bail!("unknown action {action:?}: install, uninstall, start, stop, restart or status"),
+                _ => bail!("unknown action {action:?}: install, uninstall, start, stop, restart, status or firewall"),
             }
         })();
         if let (Err(e), Some(f)) = (&result, &elevated.error_file) {

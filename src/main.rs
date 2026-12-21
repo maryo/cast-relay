@@ -141,8 +141,11 @@ enum Command {
     /// computer (Windows: as LocalService, its config and log in
     /// %ProgramData%\\cast-relay; installing asks to run as an administrator).
     Service {
-        /// install, uninstall, start, stop, restart or status
+        /// install, uninstall, start, stop, restart, status, or firewall
+        /// with the networks to let Cast Relay in on (private,public;
+        /// none)
         action: String,
+        value: Option<String>,
         #[arg(long, hide = true)]
         user_sid: Option<String>,
         #[arg(long, hide = true)]
@@ -255,6 +258,7 @@ fn config_path(given: &Option<std::path::PathBuf>) -> std::path::PathBuf {
 fn load_config(given: &Option<std::path::PathBuf>) -> anyhow::Result<config::Config> {
     let c = config::Config::load(&config_path(given))?;
     log::set_level(&c.log_level);
+    server::set_allowed(&c.allowed_ips);
     Ok(c)
 }
 
@@ -378,8 +382,8 @@ fn main() -> anyhow::Result<()> {
                 std::thread::park();
             }
         }
-        Command::Service { action, user_sid, from, error_file } => {
-            service::run(&action, service::Elevated { user_sid, from, error_file })?
+        Command::Service { action, value, user_sid, from, error_file } => {
+            service::run(&action, value.as_deref(), service::Elevated { user_sid, from, error_file })?
         }
         #[cfg(windows)]
         Command::Gui => gui::run(cli.config.clone())?,

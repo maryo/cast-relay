@@ -197,6 +197,11 @@ enum FfmpegCheck {
     Missing(String),
 }
 
+/// Whether plain "ffmpeg" runs (it is on the PATH).
+fn ffmpeg_on_path() -> bool {
+    matches!(check_ffmpeg("ffmpeg"), FfmpegCheck::Found(_))
+}
+
 /// Runs ffmpeg -version: its first line and its path.
 fn check_ffmpeg(program: &str) -> FfmpegCheck {
     use std::os::windows::process::CommandExt;
@@ -306,10 +311,16 @@ enum Msg {
     Ffmpeg(String),
     FfmpegBrowse,
     FfmpegCheckNow(u32),
-    FfmpegChecked(u32, FfmpegCheck),
+    FfmpegChecked(u32, FfmpegCheck, bool),
     LogLevel(Option<usize>),
     Save,
     Saved(Result<(), String>),
+    FirewallState(Result<service::Firewall, String>),
+    FirewallOpen,
+    FirewallToggle(u8, bool),
+    FirewallClosed(ContentDialogResult),
+    FirewallDone(Result<(), String>),
+    NetworkSettings,
     CloseError,
 }
 
@@ -338,6 +349,14 @@ struct MainWindow {
     ffmpeg_check: FfmpegCheck,
     ffmpeg_timer: Option<ComponentTimer>,
     ffmpeg_task: Option<ComponentTask>,
+    /// Plain "ffmpeg" runs too (offered when a path is set).
+    ffmpeg_on_path: bool,
+    /// What the firewall does to Cast Relay (None: being found out); the
+    /// networks picked while its dialog is open.
+    firewall: Option<Result<service::Firewall, String>>,
+    firewall_task: Option<ComponentTask>,
+    firewall_dialog: Option<u8>,
+    firewall_busy: bool,
 }
 
 /// The languages offered that aren't in the list, to add.
@@ -385,6 +404,19 @@ impl MainWindow {
             Msg::State(service::state().map_err(|e| format!("{e:#}")))
         }));
         self.poll = Some(context.set_timeout(Duration::from_secs(2), Msg::Poll));
+    }
+
+    fn check_firewall(&mut self, context: &ComponentContext<Self>) {
+        self.firewall_task = Some(context.spawn_background(|_| Msg::FirewallState(service::firewall().map_err(|e| format!("{e:#}")))));
+    }
+
+    fn set_firewall(&mut self, profiles: u8, context: &ComponentContext<Self>) {
+        self.firewall_busy = true;
+        let names = service::profile_names(profiles).join(",");
+        let value = if names.is_empty() { "none".to_string() } else { names };
+        self.firewall_task = Some(context.spawn_background(move |_| {
+            Msg::FirewallDone(service::run("firewall", Some(&value), service::Elevated::default()).map_err(|e| format!("{e:#}")))
+        }));
     }
 
     fn search(&mut self, context: &ComponentContext<Self>) {
@@ -467,6 +499,11 @@ impl Component for MainWindow {
             ffmpeg_check: FfmpegCheck::Checking,
             ffmpeg_timer: None,
             ffmpeg_task: None,
+            ffmpeg_on_path: false,
+            firewall: None,
+            firewall_task: None,
+            firewall_dialog: None,
+            firewall_busy: false,
         };
         // the service's state first: it says which settings to edit
         let state = service::state().ok();
@@ -475,6 +512,7 @@ impl Component for MainWindow {
         me.poll_now(context);
         me.search(context);
         me.update(Msg::FfmpegCheckNow(0), context);
+        me.check_firewall(context);
         me
     }
 
@@ -503,7 +541,7 @@ impl Component for MainWindow {
                 self.busy = Some(action);
                 self.error = None;
                 self.service_task = Some(context.spawn_background(move |_| {
-                    Msg::ServiceDone(service::run(action, service::Elevated::default()).map_err(|e| format!("{e:#}")))
+                    Msg::ServiceDone(service::run(action, None, service::Elevated::default()).map_err(|e| format!("{e:#}")))
                 }));
             }
             Msg::ServiceDone(result) => {
@@ -515,8 +553,11 @@ impl Component for MainWindow {
                 }
                 let state = service::state().ok();
                 self.state = state;
-                if matches!(action, Some("install" | "uninstall")) && !self.changed() {
-                    self.load(config_path(context.input(), state));
+                if matches!(action, Some("install" | "uninstall")) {
+                    if !self.changed() {
+                        self.load(config_path(context.input(), state));
+                    }
+                    self.check_firewall(context);
                 }
             }
             Msg::Search => {
@@ -584,12 +625,16 @@ impl Component for MainWindow {
             }
             Msg::FfmpegCheckNow(edit) if edit == self.ffmpeg_edit => {
                 let program = self.config.ffmpeg.clone();
-                self.ffmpeg_task = Some(context.spawn_background(move |_| Msg::FfmpegChecked(edit, check_ffmpeg(&program))));
+                self.ffmpeg_task = Some(context.spawn_background(move |_| {
+                    let on_path = program.trim() != "ffmpeg" && ffmpeg_on_path();
+                    Msg::FfmpegChecked(edit, check_ffmpeg(&program), on_path)
+                }));
             }
             Msg::FfmpegCheckNow(_) => {}
-            Msg::FfmpegChecked(edit, check) => {
+            Msg::FfmpegChecked(edit, check, on_path) => {
                 if edit == self.ffmpeg_edit {
                     self.ffmpeg_check = check;
+                    self.ffmpeg_on_path = on_path;
                 }
             }
             Msg::LogLevel(i) => {
@@ -605,7 +650,7 @@ impl Component for MainWindow {
                 self.busy = Some(if restart { "restart" } else { "save" });
                 self.error = None;
                 self.service_task = Some(context.spawn_background(move |_| {
-                    let r = c.save(&path).and_then(|()| if restart { service::run("restart", service::Elevated::default()) } else { Ok(()) });
+                    let r = c.save(&path).and_then(|()| if restart { service::run("restart", None, service::Elevated::default()) } else { Ok(()) });
                     Msg::Saved(r.map_err(|e| format!("{e:#}")))
                 }));
             }
@@ -621,6 +666,46 @@ impl Component for MainWindow {
                 self.state = service::state().ok();
             }
             Msg::CloseError => self.error = None,
+            Msg::FirewallState(f) => self.firewall = Some(f),
+            Msg::FirewallOpen => match &self.firewall {
+                // no rule yet: private networks and this one at once
+                Some(Ok(fw)) if fw.allowed == 0 => {
+                    let profiles = service::PRIVATE | (fw.current & fw.enabled);
+                    self.set_firewall(profiles, context);
+                }
+                Some(Ok(fw)) => self.firewall_dialog = Some(fw.allowed),
+                _ => {}
+            },
+            Msg::FirewallToggle(bit, on) => {
+                if let Some(p) = self.firewall_dialog.as_mut() {
+                    if on { *p |= bit } else { *p &= !bit }
+                }
+            }
+            Msg::FirewallClosed(result) => {
+                let picked = self.firewall_dialog.take();
+                let allowed = match &self.firewall {
+                    Some(Ok(fw)) => fw.allowed,
+                    _ => return,
+                };
+                if let (ContentDialogResult::Primary, Some(p)) = (result, picked) {
+                    if p != allowed {
+                        self.set_firewall(p, context);
+                    }
+                }
+            }
+            Msg::FirewallDone(r) => {
+                self.firewall_busy = false;
+                if let Err(e) = r {
+                    if e != "cancelled" {
+                        self.error = Some(format!("{} {e}", tr("Firewall se nepodařilo změnit:", "The firewall couldn't be changed:")));
+                    }
+                }
+                self.check_firewall(context);
+            }
+            Msg::NetworkSettings => {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("explorer.exe").arg("ms-settings:network-status").creation_flags(0x0800_0000).spawn();
+            }
         }
     }
 
@@ -635,12 +720,13 @@ impl Component for MainWindow {
         let content = Grid::new()
             .margin(Thickness::new(16.0, 4.0, 16.0, 16.0))
             .row_spacing(10.0)
-            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .children((
                 self.service_bar(context),
-                Border::new().grid_row(1).content(self.error_bar(context)),
+                Border::new().grid_row(1).content(self.firewall_line(context)),
+                Border::new().grid_row(2).content(self.error_bar(context)),
                 SelectorBar::new()
-                    .grid_row(2)
+                    .grid_row(3)
                     .margin(Thickness::new(-12.0, 0.0, 0.0, 0.0))
                     .items(
                         [tr("Nastavení", "Settings"), tr("Log", "Log")]
@@ -650,10 +736,15 @@ impl Component for MainWindow {
                             .collect::<Vec<View>>(),
                     )
                     .on_selected_text_changed(context.callback(|t: Option<Rc<str>>| Msg::Tab(t.map(|t| t.to_string()).unwrap_or_default()))),
-                Border::new().grid_row(3).content(if self.tab == 1 { self.log_view() } else { self.settings_view(context) }),
-                Border::new().grid_row(4).content(if self.tab == 1 { Border::new().into() } else { self.save_bar(context) }),
+                Border::new().grid_row(4).content(if self.tab == 1 { self.log_view() } else { self.settings_view(context) }),
+                Border::new().grid_row(5).content(if self.tab == 1 { Border::new().into() } else { self.save_bar(context) }),
             ));
-        Grid::new().rows([GridLength::Auto, GridLength::STAR]).children((title_bar, Border::new().grid_row(1).content(content))).into()
+        let content = Border::new().grid_row(1).content(content);
+        let content: View = match self.firewall_dialog {
+            Some(picked) => content.content_dialog(self.firewall_view(picked, context)),
+            None => content.into(),
+        };
+        Grid::new().rows([GridLength::Auto, GridLength::STAR]).children((title_bar, content)).into()
     }
 }
 
@@ -681,23 +772,17 @@ impl MainWindow {
             ),
             (None, Some(State::Running)) => (
                 "\u{E73E}",
-                tr(
-                    "Cast Relay běží na pozadí a přehrává na zařízení videa, která na něj pošlete.",
-                    "Cast Relay runs in the background and plays the videos sent to it on the device.",
-                ),
+                tr("Cast Relay běží", "Cast Relay is running"),
             ),
             (None, Some(State::Stopped)) => (
                 "\u{E769}",
-                tr("Cast Relay je zastavený: videa, která na něj pošlete, se nepřehrají.", "Cast Relay is stopped: videos sent to it don't play."),
+                tr("Cast Relay je zastavený", "Cast Relay is stopped"),
             ),
             (None, Some(State::Starting)) => ("", tr("Cast Relay se spouští…", "Cast Relay is starting…")),
             (None, Some(State::Stopping)) => ("", tr("Cast Relay se zastavuje…", "Cast Relay is stopping…")),
             (None, Some(State::NotInstalled)) => (
                 "\u{E946}",
-                tr(
-                    "Cast Relay neběží na pozadí: aby šlo na zařízení posílat videa, nainstalujte ho jako službu.",
-                    "Cast Relay doesn't run in the background: to send videos to the device, install it as a service.",
-                ),
+                tr("Cast Relay není nainstalovaný jako služba", "Cast Relay isn't installed as a service"),
             ),
             (None, None) => ("\u{E783}", tr("Stav služby se nepodařilo zjistit.", "The service's state is unknown.")),
         };
@@ -737,6 +822,144 @@ impl MainWindow {
                 ),
                 60,
             ))
+    }
+
+    /// The kinds of networks in words: "soukromé síti", "soukromé a veřejné síti".
+    fn networks(p: u8, plural: bool) -> String {
+        let names: Vec<&str> = [
+            (service::PRIVATE, tr("soukromé", "private")),
+            (service::PUBLIC, tr("veřejné", "public")),
+            (service::DOMAIN, tr("doménové", "domain")),
+        ]
+        .iter()
+        .filter(|(b, _)| p & b != 0)
+        .map(|(_, n)| *n)
+        .collect();
+        let joined = match names.len() {
+            0 => return tr("žádné síti", "no network").to_string(),
+            1 => names[0].to_string(),
+            n => format!("{} {} {}", names[..n - 1].join(", "), tr("a", "and"), names[n - 1]),
+        };
+        let noun = match (plural || names.len() > 1, CZECH.load(Ordering::Relaxed)) {
+            (true, true) => "sítích",
+            (false, true) => "síti",
+            (true, false) => "networks",
+            (false, false) => "network",
+        };
+        format!("{joined} {noun}")
+    }
+
+    /// What the firewall does to Cast Relay, and a button to change it.
+    fn firewall_line(&self, context: &ViewContext<Self>) -> View {
+        let (glyph, color, text, tip, button): (&str, Brush, String, String, Option<&str>) = match &self.firewall {
+            None => ("\u{E895}", ThemeBrush::AccentText.into(), tr("Zjišťuji, co dělá firewall…", "Finding out what the firewall does…").into(), String::new(), None),
+            Some(Err(e)) => ("\u{E783}", ThemeBrush::SystemCritical.into(), tr("Nastavení firewallu nejde zjistit.", "The firewall's settings can't be read.").into(), e.clone(), None),
+            Some(Ok(fw)) => {
+                let here = Self::networks(fw.current, false);
+                let guarded = fw.current & fw.enabled;
+                let tip = format!(
+                    "{} {}",
+                    if fw.allowed != 0 {
+                        format!("{} {}.", tr("Cast Relay je povolený v", "Cast Relay is allowed on"), Self::networks(fw.allowed, true))
+                    } else {
+                        tr("Cast Relay není povolený v žádné síti.", "Cast Relay isn't allowed on any network.").to_string()
+                    },
+                    tr("Vždy jen z místní sítě, ne z internetu.", "Always from the local network only, not the internet.")
+                );
+                let button = Some(if fw.allowed == 0 { tr("Povolit", "Allow") } else { tr("Firewall…", "Firewall…") });
+                if fw.current == 0 {
+                    ("\u{E946}", ThemeBrush::AccentText.into(), tr("Počítač není připojený k síti.", "This computer isn't on a network.").into(), tip, button)
+                } else if guarded == 0 {
+                    ("\u{E946}", ThemeBrush::AccentText.into(), format!("{} {here}.", tr("Firewall Windows je v této", "Windows Firewall is off on this")) + tr(" vypnutý", ""), tip, button)
+                } else if !fw.lets_in() {
+                    (
+                        "\u{E7BA}",
+                        ThemeBrush::SystemCritical.into(),
+                        format!("{} {here}{}", tr("Firewall blokuje Cast Relay v této", "The firewall blocks Cast Relay on this"), tr(", zařízení ho nevidí.", ", so devices don't see it.")),
+                        tip,
+                        button,
+                    )
+                } else {
+                    ("\u{E73E}", Color::rgb(0x2E, 0x9E, 0x44).into(), format!("{} {here}.", tr("Firewall pouští Cast Relay v této", "The firewall lets Cast Relay in on this")), tip, button)
+                }
+            }
+        };
+        let mut children: Vec<View> = vec![
+            FontIcon::new().glyph(glyph).font_size(14.0).foreground(color).vertical_alignment(VerticalAlignment::Center).into(),
+            TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center).into(),
+        ];
+        if self.firewall_busy {
+            children.push(ProgressRing::new().grid_column(2).is_active(true).width(16.0).height(16.0).into());
+        } else if let Some(b) = button {
+            children.push(Button::new().grid_column(2).content(b).on_click(context.callback(|()| Msg::FirewallOpen)).into());
+        }
+        Grid::new()
+            .margin(Thickness::new(14.0, 0.0, 8.0, 0.0))
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .column_spacing(10.0)
+            .children(children)
+            .tip(wrap(&tip, 60))
+    }
+
+    /// The networks to let Cast Relay in on, as dms's window asks.
+    fn firewall_view(&self, picked: u8, context: &ViewContext<Self>) -> ContentDialog {
+        let current = match &self.firewall {
+            Some(Ok(fw)) => fw.current,
+            _ => 0,
+        };
+        let check = |bit: u8, text: &'static str| -> View {
+            CheckBox::new()
+                .is_checked(picked & bit != 0)
+                .content(text)
+                .on_is_checked_changed(context.callback(move |v: Option<bool>| Msg::FirewallToggle(bit, v.unwrap_or(false))))
+                .into()
+        };
+        let mut parts: Vec<View> = vec![
+            TextBlock::new()
+                .text(tr(
+                    "Povolit Cast Relay v těchto sítích, aby ho zařízení v nich viděla. Vždy jen z místní sítě, ne z internetu.",
+                    "Allow Cast Relay on these networks, so that devices on them see it. Always from the local network only, not the internet.",
+                ))
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+            check(service::PRIVATE, tr("Soukromé sítě, třeba doma", "Private networks, such as at home")),
+            check(service::PUBLIC, tr("Veřejné sítě, třeba v kavárně", "Public networks, such as in a café")),
+        ];
+        // domain networks (an organisation's) only on one
+        if current & service::DOMAIN != 0 {
+            parts.push(check(service::DOMAIN, tr("Doménové sítě", "Domain networks")));
+        }
+        parts.push(
+            TextBlock::new()
+                .text(tr(
+                    "Povolený ve veřejných sítích je Cast Relay vidět v každé, ke které se počítač připojí.",
+                    "Allowed on public networks, Cast Relay is seen on every one this computer joins.",
+                ))
+                .text_wrapping(TextWrapping::Wrap)
+                .opacity(0.8)
+                .into(),
+        );
+        if current & service::PUBLIC != 0 {
+            parts.push(
+                TextBlock::new()
+                    .text(tr(
+                        "Tento počítač je ve veřejné síti, jak ji Windows označily. Aby byl Cast Relay vidět jen doma, nastavte domácí síť jako soukromou.",
+                        "This computer is on a public network, as Windows marked it. To have Cast Relay seen only at home, make your home network private.",
+                    ))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .opacity(0.8)
+                    .into(),
+            );
+            parts.push(Button::new().content(tr("Nastavení sítě…", "Network settings…")).on_click(context.callback(|()| Msg::NetworkSettings)).into());
+        }
+        ContentDialog::new()
+            .is_open(true)
+            .title(tr("Firewall", "Firewall"))
+            .content(StackPanel::new().spacing(12.0).width(420.0).children(parts))
+            .primary_button_text(tr("Uložit", "Save"))
+            .close_button_text(tr("Zavřít", "Close"))
+            .default_button(ContentDialogButton::Primary)
+            .on_closed(context.callback(Msg::FirewallClosed))
     }
 
     /// The languages of a list, each removable, and a list to add one more.
@@ -808,10 +1031,7 @@ impl MainWindow {
             })
             .collect();
         let max_sel = HEIGHTS.iter().position(|x| *x == self.config.max_height);
-        let src_items: Vec<String> = HEIGHTS
-            .iter()
-            .map(|h| format!("{} {h}p{}", tr("Nejvýš", "At most"), if *h == 2160 { " (4K)" } else { "" }))
-            .collect();
+        let src_items: Vec<String> = max_items.iter().map(|i| format!("{} {i}", tr("Nejvýš", "At most"))).collect();
         let src_sel = HEIGHTS.iter().position(|x| *x == self.config.source_height);
         let searching = self.search_task.is_some();
         let rows: Vec<View> = vec![
@@ -869,7 +1089,7 @@ impl MainWindow {
                     "The device screen's resolution. The video is scaled down to fit it, its aspect kept: a wide film by its width, an upright video by its height. A smaller video isn't enlarged.",
                 ), 50))
                 .into(),
-            heading(tr("Kvalita z YouTube", "YouTube quality"), 3),
+            heading(tr("Kvalita stahovaného videa", "Quality downloaded"), 3),
             ComboBox::new()
                 .grid_row(3)
                 .grid_column(1)
@@ -878,8 +1098,8 @@ impl MainWindow {
                 .on_selection_changed(context.callback(Msg::SourceHeight))
                 .tip(wrap(
                     tr(
-                        "Nejvyšší kvalita, ve které se video z YouTube stáhne, jak ji ukazuje přehrávač YouTube. Vyšší než rozlišení zařízení se zmenší a má víc detailů, protože ji YouTube kóduje lépe. Nižší stáhne méně dat.",
-                        "The highest quality the video is downloaded from YouTube in, as YouTube's player shows it. Above the device's resolution it is scaled down, with more detail, as YouTube codes it better. Lower downloads less.",
+                        "Nejvyšší kvalita, ve které se video stáhne (u svislého videa platí rozměr naležato, třeba 1080 × 1920 je Full HD). Vyšší než rozlišení zařízení se zmenší a má víc detailů, protože ji YouTube kóduje lépe. Nižší stáhne méně dat.",
+                        "The highest quality the video is downloaded in (an upright video counts lying down: 1080 × 1920 is Full HD). Above the device's resolution it is scaled down, with more detail, as YouTube codes it better. Lower downloads less.",
                     ),
                     50,
                 ))
@@ -1024,16 +1244,26 @@ impl MainWindow {
                         ThemeBrush::SystemCritical.into(),
                     ),
                 };
+                let mut line: Vec<View> = vec![
+                    FontIcon::new().glyph(glyph).font_size(12.0).foreground(color).vertical_alignment(VerticalAlignment::Center).into(),
+                    TextBlock::new().text(text).font_size(12.0).opacity(0.8).text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center).into(),
+                ];
+                // a path set, ffmpeg on the PATH too: plain "ffmpeg" offered
+                if self.ffmpeg_on_path {
+                    line.push(
+                        HyperlinkButton::new()
+                            .content(TextBlock::new().text(tr("Použít ffmpeg ze systémové cesty", "Use ffmpeg from the system's PATH")).font_size(12.0))
+                            .on_click(context.callback(|()| Msg::Ffmpeg("ffmpeg".into())))
+                            .into(),
+                    );
+                }
                 StackPanel::new()
                     .grid_row(12)
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
                     .spacing(6.0)
                     .margin(Thickness::new(2.0, -4.0, 0.0, 0.0))
-                    .children((
-                        FontIcon::new().glyph(glyph).font_size(12.0).foreground(color).vertical_alignment(VerticalAlignment::Center),
-                        TextBlock::new().text(text).font_size(12.0).opacity(0.8).text_trimming(TextTrimming::CharacterEllipsis),
-                    ))
+                    .children(line)
                     .into()
             },
             heading(tr("Log", "Log"), 13),
@@ -1060,7 +1290,7 @@ impl MainWindow {
             .content(
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, 16.0, 0.0))
-                    .columns([GridLength::Pixel(150.0), GridLength::STAR])
+                    .columns([GridLength::Pixel(190.0), GridLength::STAR])
                     .rows(vec![GridLength::Auto; 14])
                     .column_spacing(12.0)
                     .row_spacing(10.0)

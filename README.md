@@ -91,6 +91,9 @@ their router), say at home.
 | YouTube's automatic subtitles | When a chosen language has no subtitles of the video's own (recognized speech, often wrong). |
 | Burn the subtitles into the picture | For a TV that doesn't show subtitle tracks. |
 | Format | Matroska (tracks to switch between, seeking) or MPEG-TS (for a TV that can't play Matroska). |
+| Picture codec | H.264 (any TV), or HEVC: about half the data for the same picture, for newer TVs. |
+| Sound codec | AC-3 (Dolby Digital: nearly any TV, passed on to an amplifier), or AAC for devices without AC-3. |
+| Control the device's volume from the apps | Off: the TV's volume is left alone (an amplifier turned instead). |
 
 **Advanced**
 
@@ -100,6 +103,8 @@ their router), say at home.
 | Port | The port the TV and the phones reach Cast Relay on. |
 | FFmpeg path | Empty: the one in the `FFmpeg` folder, else the one on the PATH. `ffmpeg`: the PATH's alone. |
 | Log level | Errors only, normal, or detailed. |
+| Picture converted by | The processor, or a graphics card: NVIDIA's (H.264 and HEVC, several times as fast), AMD's (HEVC alone), Intel's (untried). Offered are the cards converting works on. |
+| Data rate to the device | Automatic (as the video needs: Full HD about 6–10 Mbit/s in H.264, less in HEVC), or a limit for a weak Wi-Fi. |
 | Networks served | All networks, or the chosen ones alone. |
 
 ## Command line

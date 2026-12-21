@@ -833,6 +833,8 @@ impl Component for MainWindow {
             Msg::BurnIn(v) => self.config.burn_in_subtitles = v,
             Msg::Port(p) => self.port = p,
             Msg::Ffmpeg(f) => {
+                // empty: the default, looked for beside the program, then on the PATH
+                let f = if f.trim().is_empty() { "ffmpeg".to_string() } else { f };
                 if f != self.config.ffmpeg {
                     self.config.ffmpeg = f;
                     self.ffmpeg_edit += 1;
@@ -1807,7 +1809,7 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Převod videa (ffmpeg)", "Video conversion (ffmpeg)"), 1),
+            heading(tr("Cesta k ffmpeg", "ffmpeg path"), 1),
             Grid::new()
                 .grid_row(1)
                 .grid_column(1)
@@ -1815,8 +1817,9 @@ impl MainWindow {
                 .column_spacing(8.0)
                 .children((
                     TextBox::new()
-                        .text(self.config.ffmpeg.as_str())
-                        .placeholder_text("ffmpeg")
+                        // the default shown empty: its hint says what it does
+                        .text(if self.config.ffmpeg.trim() == "ffmpeg" { "" } else { self.config.ffmpeg.as_str() })
+                        .placeholder_text(tr("Automaticky (vedle programu nebo v PATH)", "Automatic (beside the program or on the PATH)"))
                         .on_text_changed(context.callback(|t: Rc<str>| Msg::Ffmpeg(t.to_string())))
                         .tip(wrap(
                             tr(

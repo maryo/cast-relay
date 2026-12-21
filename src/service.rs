@@ -284,6 +284,8 @@ mod windows_impl {
         if super::state()? != State::NotInstalled {
             uninstall()?;
         }
+        // its settings from an install before (kept as chosen, see below)
+        let had_config = config_path().exists();
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot make {}", dir.display()))?;
         let d = dir.display().to_string();
         let user = format!("*{sid}:(OI)(CI)M");
@@ -321,11 +323,13 @@ mod windows_impl {
                 }
             }
         }
-        // settings of its own still without networks, the computer on a
-        // public network (as Windows has it), not a private one: only the
-        // network it is installed on (a café's would serve it too)
+        // settings of its own new (the first install: they outlive an
+        // uninstall, a reinstall keeps them as chosen, all networks being
+        // saved as no networks), the computer on a public network (as
+        // Windows has it), not a private one: only the network it is
+        // installed on (a café's would serve it too)
         let config_file = config_path();
-        let fresh = std::fs::read_to_string(&config_file).map(|t| !t.contains("\"allowed_networks\"")).unwrap_or(true);
+        let fresh = !had_config && std::fs::read_to_string(&config_file).map(|t| !t.contains("\"allowed_networks\"")).unwrap_or(true);
         let kinds = super::firewall().map(|f| f.current).unwrap_or(0);
         if fresh && kinds & PUBLIC != 0 && kinds & PRIVATE == 0 {
             let mut c = crate::config::Config::load(&config_file)?;

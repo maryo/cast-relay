@@ -284,8 +284,11 @@ fn pick_program(title: &str, start: Option<&std::path::Path>) -> Option<PathBuf>
     run().ok().flatten()
 }
 
-/// The width of the strip's rightmost buttons (Uninstall, Firewall…).
-const RIGHT_BUTTON: f64 = 110.0;
+/// The width of the buttons on the right (Uninstall, Firewall…, Look again,
+/// Browse…): one right edge, one width.
+const RIGHT_BUTTON: f64 = 120.0;
+/// The width of the short choices (resolutions, the log, the networks).
+const SHORT_CHOICE: f64 = 260.0;
 
 /// The log's last lines shown.
 const LOG_LINES: usize = 400;
@@ -836,7 +839,7 @@ impl MainWindow {
     fn service_bar(&self, context: &ViewContext<Self>) -> View {
         let button = |text: &'static str, action: &'static str, accent: bool| -> View {
             // the rightmost as wide as the firewall's under it
-            let width = if action == "uninstall" || action == "install" { RIGHT_BUTTON } else { 0.0 };
+            let width = if matches!(action, "uninstall" | "install") { RIGHT_BUTTON } else { 0.0 };
             let mut b = Button::new()
                 .min_width(width)
                 .content(text)
@@ -910,7 +913,8 @@ impl MainWindow {
         Border::new()
             .background(Color::argb(0x26, 0x00, 0x78, 0xD4))
             .corner_radius(6.0)
-            .padding(Thickness::new(12.0, 6.0, 8.0, 6.0))
+            // its right edge: the buttons end where those of the settings do
+            .padding(Thickness::new(12.0, 6.0, 16.0, 6.0))
             .content(
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
@@ -984,7 +988,8 @@ impl MainWindow {
                         button,
                     )
                 } else {
-                    ("\u{E73E}", Color::rgb(0x2E, 0x9E, 0x44).into(), format!("{} {here}.", tr("Firewall povoluje Cast Relay v této", "The firewall allows Cast Relay on this")), tip, button)
+                    // blue as the service's tick above it (green is pale on the strip)
+                    ("\u{E73E}", ThemeBrush::AccentText.into(), format!("{} {here}.", tr("Firewall povoluje Cast Relay v této", "The firewall allows Cast Relay on this")), tip, button)
                 }
             }
         };
@@ -1215,6 +1220,7 @@ impl MainWindow {
                         )),
                     Button::new()
                         .grid_column(1)
+                        .min_width(RIGHT_BUTTON)
                         .content(tr("Hledat znovu", "Look again"))
                         .is_enabled(!searching)
                         .on_click(context.callback(|()| Msg::Search)),
@@ -1239,6 +1245,8 @@ impl MainWindow {
             ComboBox::new()
                 .grid_row(2)
                 .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
                 .items_source(max_items)
                 .selected_index(max_sel)
                 .on_selection_changed(context.callback(Msg::MaxHeight))
@@ -1251,6 +1259,8 @@ impl MainWindow {
             ComboBox::new()
                 .grid_row(3)
                 .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
                 .items_source(src_items)
                 .selected_index(src_sel)
                 .on_selection_changed(context.callback(Msg::SourceHeight))
@@ -1359,19 +1369,21 @@ impl MainWindow {
                 ))
                 .into(),
             heading(tr("Port", "Port"), 10),
-            TextBox::new()
+            NumberBox::new()
                 .grid_row(10)
                 .grid_column(1)
-                .width(120.0)
+                .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .text(self.port.as_str())
-                .on_text_changed(context.callback(|t: Rc<str>| Msg::Port(t.to_string())))
+                .minimum(1.0)
+                .maximum(65535.0)
+                .value(self.port.trim().parse::<f64>().ok())
+                .on_value_changed(context.callback(|v: Option<f64>| Msg::Port(v.map(|v| (v.round() as u32).to_string()).unwrap_or_default())))
                 .tip(wrap(
                     tr("Port HTTP, který Cast Relay používá v místní síti (výchozí 18100).", "The HTTP port Cast Relay uses on the local network (default 18100)."),
                     50,
                 ))
                 .into(),
-            heading(tr("Převod videa", "Video conversion"), 11),
+            heading(tr("Program ffmpeg", "ffmpeg program"), 11),
             Grid::new()
                 .grid_row(11)
                 .grid_column(1)
@@ -1389,7 +1401,7 @@ impl MainWindow {
                             ),
                             50,
                         )),
-                    Button::new().grid_column(1).content(tr("Procházet…", "Browse…")).on_click(context.callback(|()| Msg::FfmpegBrowse)),
+                    Button::new().grid_column(1).min_width(RIGHT_BUTTON).content(tr("Procházet…", "Browse…")).on_click(context.callback(|()| Msg::FfmpegBrowse)),
                 ))
                 .into(),
             {
@@ -1424,14 +1436,16 @@ impl MainWindow {
                     .children(line)
                     .into()
             },
-            heading(tr("Log", "Log"), 13),
+            heading(tr("Podrobnost logu", "Log detail"), 13),
             ComboBox::new()
                 .grid_row(13)
                 .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
                 .items_source(vec![
                     tr("Jen chyby", "Errors only").to_string(),
-                    tr("Běžný", "Normal").to_string(),
-                    tr("Podrobný", "Detailed").to_string(),
+                    tr("Běžná", "Normal").to_string(),
+                    tr("Podrobná", "Detailed").to_string(),
                 ])
                 .selected_index(crate::log::LEVELS.iter().position(|l| l.eq_ignore_ascii_case(self.config.log_level.trim())).or(Some(1)))
                 .on_selection_changed(context.callback(Msg::LogLevel))
@@ -1443,11 +1457,13 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Sítě", "Networks"), 14),
+            heading(tr("Cast Relay je vidět", "Cast Relay is seen"), 14),
             ComboBox::new()
                 .grid_row(14)
                 .grid_column(1)
-                .items_source(vec![tr("V každé síti", "On any network").to_string(), tr("Jen ve vybraných sítích", "Only on the networks chosen").to_string()])
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(vec![tr("Ve všech sítích", "On all networks").to_string(), tr("Jen ve vybraných sítích", "Only on the networks chosen").to_string()])
                 .selected_index(Some(usize::from(self.config.allowed_networks.is_some())))
                 .on_selection_changed(context.callback(Msg::NetworkMode))
                 .tip(wrap(

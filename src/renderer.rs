@@ -160,6 +160,28 @@ impl Renderer {
         self.av(agent, "Seek", &[("Unit", "REL_TIME"), ("Target", &format_hms(to))]).map(|_| ())
     }
 
+    fn rc(&self, agent: &ureq::Agent, action: &str, args: &[(&str, &str)]) -> anyhow::Result<HashMap<String, String>> {
+        let url = self.rendering_control.as_deref().ok_or_else(|| anyhow!("the renderer has no RenderingControl"))?;
+        let mut all = vec![("InstanceID", "0"), ("Channel", "Master")];
+        all.extend_from_slice(args);
+        soap::call(agent, url, RENDERING_CONTROL, action, &all)
+    }
+
+    /// The volume (0 to 100 on most renderers) and whether it is muted.
+    pub fn volume(&self, agent: &ureq::Agent) -> anyhow::Result<(u32, bool)> {
+        let v = self.rc(agent, "GetVolume", &[])?.get("CurrentVolume").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let m = self.rc(agent, "GetMute", &[])?.get("CurrentMute").map(|m| m.trim() == "1" || m.trim() == "true").unwrap_or(false);
+        Ok((v, m))
+    }
+
+    pub fn set_volume(&self, agent: &ureq::Agent, volume: u32) -> anyhow::Result<()> {
+        self.rc(agent, "SetVolume", &[("DesiredVolume", &volume.to_string())]).map(|_| ())
+    }
+
+    pub fn set_mute(&self, agent: &ureq::Agent, mute: bool) -> anyhow::Result<()> {
+        self.rc(agent, "SetMute", &[("DesiredMute", if mute { "1" } else { "0" })]).map(|_| ())
+    }
+
     pub fn transport_info(&self, agent: &ureq::Agent) -> anyhow::Result<TransportInfo> {
         let out = self.av(agent, "GetTransportInfo", &[])?;
         Ok(TransportInfo {

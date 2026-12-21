@@ -108,6 +108,11 @@ struct Playing {
 
 struct State {
     playing: Option<Playing>,
+    /// The phone's queue: its video IDs and list.
+    queue: Vec<String>,
+    list_id: String,
+    /// The renderer's volume as last told to the phones.
+    volume: Option<(u32, bool)>,
     /// The current video's item, to download once it plays.
     item: Option<Item>,
     /// The folder of the current video's downloads.
@@ -168,25 +173,48 @@ impl Ctx {
             "loungeStatus" | "remoteConnected" => {
                 let p = self.playing();
                 self.send(vec![
-                    ("onHasPreviousNextChanged", json!({"hasPrevious": false, "hasNext": false})),
+                    ("onHasPreviousNextChanged", self.nav()),
                     ("nowPlaying", now_playing_fields(&p)),
-                    ("onVolumeChanged", json!({"volume": 100, "muted": false})),
+                    ("onVolumeChanged", self.volume_fields()),
                 ]);
             }
             "getNowPlaying" => self.send(vec![("nowPlaying", now_playing_fields(&self.playing()))]),
-            "getVolume" => self.send(vec![("onVolumeChanged", json!({"volume": 100, "muted": false}))]),
+            "getVolume" => self.send(vec![("onVolumeChanged", self.volume_fields())]),
             "setPlaylist" => {
                 let video_id = m.field("videoId");
                 if video_id.is_empty() {
                     return;
                 }
+                self.set_queue(&m);
                 let at: f64 = m.field("currentTime").parse().unwrap_or(0.0);
-                if let Err(e) = self.play(&video_id, &m.field("listId"), &m.field("currentIndex"), at) {
-                    eprintln!("playing {video_id}: {e:#}");
-                    self.set_status(status::STOPPED);
+                let index = self.index_of(&video_id, &m.field("currentIndex"));
+                self.play_or_stop(&video_id, index, at);
+            }
+            "updatePlaylist" => {
+                self.set_queue(&m);
+                let current = self.playing().map(|p| p.video_id);
+                let queue = self.state.lock().unwrap().queue.clone();
+                match current {
+                    // the video playing was removed from the queue
+                    Some(v) if !queue.is_empty() && !queue.contains(&v) => {
+                        self.act(|r, a| r.stop(a));
+                        self.finish();
+                        self.send(vec![("nowPlaying", json!({}))]);
+                    }
+                    _ => {
+                        if let Some(p) = self.state.lock().unwrap().playing.as_mut() {
+                            p.index = queue.iter().position(|v| *v == p.video_id).map(|i| i.to_string()).unwrap_or_default();
+                        }
+                        self.send(vec![("nowPlaying", now_playing_fields(&self.playing())), ("onHasPreviousNextChanged", self.nav())]);
+                    }
                 }
             }
-            "updatePlaylist" => self.send(vec![("nowPlaying", now_playing_fields(&self.playing()))]),
+            "next" => {
+                self.skip(1);
+            }
+            "previous" => {
+                self.skip(-1);
+            }
             "pause" => self.act(|r, a| r.pause(a)),
             "play" => self.act(|r, a| r.play(a)),
             "seekTo" => {
@@ -198,11 +226,84 @@ impl Ctx {
                 self.finish();
             }
             "setVolume" => {
-                // the TV's volume stays the TV's; tell the phone it is full
-                self.send(vec![("onVolumeChanged", json!({"volume": 100, "muted": false}))]);
+                let volume: Option<u32> = m.field("volume").parse().ok();
+                let muted = m.field("muted");
+                if let Some(v) = volume {
+                    self.act(|r, a| r.set_volume(a, v.min(100)));
+                }
+                if !muted.is_empty() {
+                    self.act(|r, a| r.set_mute(a, muted == "true"));
+                }
+                self.state.lock().unwrap().volume = None; // read it again
+                self.send(vec![("onVolumeChanged", self.volume_fields())]);
             }
             _ => {}
         }
+    }
+
+    /// The renderer's volume, for the phones (full when it can't say).
+    fn volume_fields(&self) -> Value {
+        let known = self.state.lock().unwrap().volume;
+        let (v, m) = known.or_else(|| self.renderer.volume(&self.agent).ok()).unwrap_or((100, false));
+        self.state.lock().unwrap().volume = Some((v, m));
+        json!({"volume": v, "muted": m})
+    }
+
+    /// Takes the phone's queue from a setPlaylist or updatePlaylist.
+    fn set_queue(&self, m: &Message) {
+        let ids: Vec<String> = m.field("videoIds").split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+        let mut st = self.state.lock().unwrap();
+        if !ids.is_empty() {
+            st.queue = ids;
+        }
+        st.list_id = m.field("listId");
+    }
+
+    /// The index of a video in the queue: the phone's currentIndex when it
+    /// is that video, else where it is.
+    fn index_of(&self, video_id: &str, current_index: &str) -> Option<usize> {
+        let st = self.state.lock().unwrap();
+        current_index
+            .parse::<usize>()
+            .ok()
+            .filter(|&i| st.queue.get(i).map(String::as_str) == Some(video_id))
+            .or_else(|| st.queue.iter().position(|v| v == video_id))
+    }
+
+    /// Whether there is a video before and after the current one.
+    fn nav(&self) -> Value {
+        let st = self.state.lock().unwrap();
+        let i = st.playing.as_ref().and_then(|p| p.index.parse::<usize>().ok());
+        json!({
+            "hasPrevious": i.is_some_and(|i| i > 0),
+            "hasNext": i.is_some_and(|i| i + 1 < st.queue.len()),
+        })
+    }
+
+    /// Plays the video `delta` places from the current one in the queue.
+    /// Returns whether there was one.
+    fn skip(&self, delta: i64) -> bool {
+        let (id, index) = {
+            let st = self.state.lock().unwrap();
+            let Some(i) = st.playing.as_ref().and_then(|p| p.index.parse::<i64>().ok()) else { return false };
+            let j = i + delta;
+            if j < 0 || j as usize >= st.queue.len() {
+                return false;
+            }
+            (st.queue[j as usize].clone(), j as usize)
+        };
+        self.play_or_stop(&id, Some(index), 0.0);
+        true
+    }
+
+    fn play_or_stop(&self, video_id: &str, index: Option<usize>, at: f64) {
+        let list = self.state.lock().unwrap().list_id.clone();
+        let index = index.map(|i| i.to_string()).unwrap_or_default();
+        if let Err(e) = self.play(video_id, &list, &index, at) {
+            eprintln!("playing {video_id}: {e:#}");
+            self.set_status(status::STOPPED);
+        }
+        self.send(vec![("onHasPreviousNextChanged", self.nav())]);
     }
 
     fn act(&self, f: impl Fn(&Renderer, &ureq::Agent) -> anyhow::Result<()>) {
@@ -353,8 +454,23 @@ impl Ctx {
             self.act(|r, a| r.seek(a, Duration::from_secs_f64(to)));
         }
         if ended {
-            self.finish();
-            self.send(vec![("nowPlaying", json!({}))]);
+            // at its end (not stopped on the renderer before it): the next
+            // in the queue
+            let at_end = before.duration > 0.0 && before.position >= before.duration - 10.0;
+            if !(at_end && self.skip(1)) {
+                self.finish();
+                self.send(vec![("nowPlaying", json!({}))]);
+            }
+        }
+        // the volume, changed on the renderer's remote control
+        if before.status == status::PLAYING && (now.position as u64) % 5 == 0 {
+            if let Ok(v) = self.renderer.volume(&self.agent) {
+                let changed = self.state.lock().unwrap().volume.is_some_and(|old| old != v);
+                self.state.lock().unwrap().volume = Some(v);
+                if changed {
+                    self.send(vec![("onVolumeChanged", json!({"volume": v.0, "muted": v.1}))]);
+                }
+            }
         }
     }
 }
@@ -383,7 +499,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
         agent,
         server,
         session: session.clone(),
-        state: Mutex::new(State { playing: None, item: None, dir: None }),
+        state: Mutex::new(State { playing: None, queue: Vec::new(), list_id: String::new(), volume: None, item: None, dir: None }),
         opts,
         renderer_ip,
     });

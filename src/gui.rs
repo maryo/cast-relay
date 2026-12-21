@@ -977,8 +977,9 @@ impl MainWindow {
     /// The service: its state and what can be done with it.
     fn service_bar(&self, context: &ViewContext<Self>) -> View {
         let button = |text: &'static str, action: &'static str, accent: bool| -> View {
-            // the rightmost as wide as the firewall's under it
-            let width = if matches!(action, "uninstall" | "install") { RIGHT_BUTTON } else { 0.0 };
+            // all as wide as the other buttons on the right (the longest
+            // name's, Odinstalovat, with some room)
+            let width = RIGHT_BUTTON;
             let mut b = Button::new()
                 .min_width(width)
                 .content(text)
@@ -1002,11 +1003,12 @@ impl MainWindow {
                 },
             ),
             (None, Some(State::Running)) => (
-                "\u{E73E}",
+                "\u{E8FB}",
                 tr("Cast Relay běží", "Cast Relay is running"),
             ),
             (None, Some(State::Stopped)) => (
-                "\u{E769}",
+                // a thin ✕, as thin as the running one's tick (Pause was heavy)
+                "\u{E711}",
                 tr("Cast Relay je zastavený", "Cast Relay is stopped"),
             ),
             (None, Some(State::Starting)) => ("", tr("Cast Relay se spouští…", "Cast Relay is starting…")),
@@ -1020,7 +1022,15 @@ impl MainWindow {
         let icon: View = if glyph.is_empty() {
             ProgressRing::new().is_active(true).width(16.0).height(16.0).into()
         } else {
-            FontIcon::new().glyph(glyph).font_size(16.0).foreground(ThemeBrush::AccentText).into()
+            // stopped: Cancel's ✕, red; running: Accept's tick (the pair of
+            // Segoe Fluent Icons alike in size and place)
+            FontIcon::new()
+                .glyph(glyph)
+                .font_size(16.0)
+                .foreground(if glyph == "\u{E711}" { ThemeBrush::SystemCritical } else { ThemeBrush::AccentText })
+                // on the middle of the text's letters, not its line
+                .margin(Thickness::new(0.0, 3.0, 0.0, 0.0))
+                .into()
         };
         let buttons: Vec<View> = match self.state {
             _ if self.busy.is_some() => Vec::new(),
@@ -1186,7 +1196,7 @@ impl MainWindow {
                     )
                 } else {
                     // blue as the service's tick above it (green is pale on the strip)
-                    ("\u{E73E}", ThemeBrush::AccentText.into(), format!("{} {here}.", tr("Firewall povoluje Cast Relay v této", "The firewall allows Cast Relay on this")), tip, button)
+                    ("\u{E8FB}", ThemeBrush::AccentText.into(), format!("{} {here}.", tr("Firewall povoluje Cast Relay v této", "The firewall allows Cast Relay on this")), tip, button)
                 }
             }
         };
@@ -1197,6 +1207,7 @@ impl MainWindow {
                 .font_size(16.0)
                 .foreground(color)
                 .vertical_alignment(VerticalAlignment::Center)
+                .margin(Thickness::new(0.0, 3.0, 0.0, 0.0))
                 .into(),
             TextBlock::new()
                 .grid_row(row)
@@ -1683,7 +1694,7 @@ impl MainWindow {
             {
                 let (glyph, text, color): (&str, String, Brush) = match &self.ffmpeg_check {
                     FfmpegCheck::Checking => ("\u{E895}", tr("Kontroluji…", "Checking…").to_string(), ThemeBrush::AccentText.into()),
-                    FfmpegCheck::Found(t) => ("\u{E73E}", t.clone(), Color::rgb(0x2E, 0x9E, 0x44).into()),
+                    FfmpegCheck::Found(t) => ("\u{E8FB}", t.clone(), Color::rgb(0x2E, 0x9E, 0x44).into()),
                     FfmpegCheck::Missing(why) => (
                         "\u{E783}",
                         format!("{why}: {}", tr("bez ffmpeg se video nepřehraje", "nothing plays without ffmpeg")),
@@ -1733,14 +1744,28 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading_top(tr("Dostupnost v sítích", "Networks served"), 4, 14.0),
-            RadioButtons::new()
-                .max_columns(2)
+            heading(tr("Dostupnost v sítích", "Networks served"), 4),
+            // two radio buttons side by side, close (RadioButtons gave each
+            // a column as wide as the row, and room above)
+            StackPanel::new()
                 .grid_row(4)
                 .grid_column(1)
-                .items_source(vec![tr("Všechny sítě", "All networks").to_string(), tr("Jen zaškrtnuté sítě", "Only those ticked").to_string()])
-                .selected_index(Some(usize::from(self.config.allowed_networks.is_some())))
-                .on_selection_changed(context.callback(Msg::NetworkMode))
+                .orientation(Orientation::Horizontal)
+                .spacing(24.0)
+                .children((
+                    RadioButton::new()
+                        .group_name("networks")
+                        .min_width(0.0)
+                        .is_checked(self.config.allowed_networks.is_none())
+                        .content(tr("Všechny sítě", "All networks"))
+                        .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::NetworkMode(Some(0)) } else { Msg::NetworkMode(None) })),
+                    RadioButton::new()
+                        .group_name("networks")
+                        .min_width(0.0)
+                        .is_checked(self.config.allowed_networks.is_some())
+                        .content(tr("Jen zaškrtnuté sítě", "Only those ticked"))
+                        .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::NetworkMode(Some(1)) } else { Msg::NetworkMode(None) })),
+                ))
                 .tip(wrap(
                     tr(
                         "Kde je Cast Relay dostupný: jen zaškrtnuté sítě třeba doma, ne v kavárně (síť se pozná podle routeru). Jinde se neohlásí a nic nepřijme. Sítě bez routeru (VPN) platí vždy. Vždy jen z místní sítě, ne z internetu.",

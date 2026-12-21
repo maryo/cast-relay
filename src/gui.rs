@@ -194,6 +194,16 @@ enum FfmpegCheck {
 
 
 /// Runs ffmpeg -version: its first line and its path.
+/// Whether yt-dlp runs (the one found as the service finds it).
+fn check_ytdlp() -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(crate::tools::ytdlp())
+        .arg("--version")
+        .creation_flags(0x0800_0000)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 fn check_ffmpeg(program: &str) -> FfmpegCheck {
     use std::os::windows::process::CommandExt;
     // the one run: beside this program first (see tools)
@@ -367,6 +377,9 @@ enum Msg {
     FfmpegChecked(u32, FfmpegCheck),
     /// ffmpeg missing: downloaded (its progress shown), or picked.
     FfmpegDownload,
+    YtdlpDownload,
+    YtdlpDownloaded(Result<(), String>),
+    YtdlpChecked(bool),
     FfmpegTick,
     FfmpegDownloaded(Result<(), String>),
     FfmpegPick,
@@ -428,6 +441,11 @@ struct MainWindow {
     ffmpeg_download: Option<std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>>,
     ffmpeg_download_task: Option<ComponentTask>,
     ffmpeg_tick: Option<ComponentTimer>,
+    /// Whether yt-dlp runs (None: not known yet); its download as ffmpeg's.
+    ytdlp_ok: Option<bool>,
+    ytdlp_task: Option<ComponentTask>,
+    ytdlp_download: Option<std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>>,
+    ytdlp_download_task: Option<ComponentTask>,
     /// What the firewall does to Cast Relay (None: being found out); the
     /// networks picked while its dialog is open.
     firewall: Option<Result<service::Firewall, String>>,
@@ -634,6 +652,10 @@ impl Component for MainWindow {
             ffmpeg_download: None,
             ffmpeg_download_task: None,
             ffmpeg_tick: None,
+            ytdlp_ok: None,
+            ytdlp_task: None,
+            ytdlp_download: None,
+            ytdlp_download_task: None,
             firewall: None,
             firewall_task: None,
             firewall_dialog: None,
@@ -652,6 +674,7 @@ impl Component for MainWindow {
         me.poll_now(context);
         me.search(context);
         me.update(Msg::FfmpegCheckNow(0), context);
+        me.ytdlp_task = Some(context.spawn_background(|_| Msg::YtdlpChecked(check_ytdlp())));
         me.check_firewall(context);
         // for testing the look: CAST_RELAY_FFMPEG=downloading
         if std::env::var("CAST_RELAY_FFMPEG").as_deref() == Ok("downloading") {
@@ -869,9 +892,30 @@ impl Component for MainWindow {
                 }));
                 self.ffmpeg_tick = Some(context.set_timeout(Duration::from_millis(400), Msg::FfmpegTick));
             }
+            Msg::YtdlpDownload => {
+                let progress = std::sync::Arc::new((std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)));
+                self.ytdlp_download = Some(progress.clone());
+                self.ytdlp_download_task = Some(context.spawn_background(move |_| {
+                    let r = crate::tools::download_ytdlp(&|done, total| {
+                        progress.0.store(done, Ordering::Relaxed);
+                        progress.1.store(total, Ordering::Relaxed);
+                    });
+                    Msg::YtdlpDownloaded(r.map(|_| ()).map_err(|e| format!("{e:#}")))
+                }));
+                self.ffmpeg_tick = Some(context.set_timeout(Duration::from_millis(400), Msg::FfmpegTick));
+            }
+            Msg::YtdlpDownloaded(r) => {
+                self.ytdlp_download = None;
+                if let Err(e) = r {
+                    self.error = Some(format!("{} {e}", tr("yt-dlp se nepodařilo stáhnout:", "yt-dlp couldn't be downloaded:")));
+                }
+                self.ytdlp_task = Some(context.spawn_background(|_| Msg::YtdlpChecked(check_ytdlp())));
+            }
+            // for testing the look: CAST_RELAY_YTDLP=missing
+            Msg::YtdlpChecked(ok) => self.ytdlp_ok = Some(ok && std::env::var("CAST_RELAY_YTDLP").as_deref() != Ok("missing")),
             // the progress shown again while downloading
             Msg::FfmpegTick => {
-                if self.ffmpeg_download.is_some() {
+                if self.ffmpeg_download.is_some() || self.ytdlp_download.is_some() {
                     self.ffmpeg_tick = Some(context.set_timeout(Duration::from_millis(400), Msg::FfmpegTick));
                 }
             }
@@ -1081,18 +1125,18 @@ impl MainWindow {
             ),
             (None, Some(State::Running)) => (
                 "\u{E8FB}",
-                tr("Cast Relay běží", "Cast Relay is running"),
+                tr("Služba Cast Relay běží", "The Cast Relay service is running"),
             ),
             (None, Some(State::Stopped)) => (
                 // a thin ✕, as thin as the running one's tick (Pause was heavy)
                 "\u{E711}",
-                tr("Cast Relay je zastavený", "Cast Relay is stopped"),
+                tr("Služba Cast Relay je zastavená", "The Cast Relay service is stopped"),
             ),
-            (None, Some(State::Starting)) => ("", tr("Cast Relay se spouští…", "Cast Relay is starting…")),
-            (None, Some(State::Stopping)) => ("", tr("Cast Relay se zastavuje…", "Cast Relay is stopping…")),
+            (None, Some(State::Starting)) => ("", tr("Služba Cast Relay se spouští…", "The Cast Relay service is starting…")),
+            (None, Some(State::Stopping)) => ("", tr("Služba Cast Relay se zastavuje…", "The Cast Relay service is stopping…")),
             (None, Some(State::NotInstalled)) => (
                 "\u{E946}",
-                tr("Cast Relay není nainstalovaný jako služba", "Cast Relay isn't installed as a service"),
+                tr("Služba Cast Relay není nainstalovaná", "The Cast Relay service isn't installed"),
             ),
             (None, None) => ("\u{E783}", tr("Stav služby se nepodařilo zjistit.", "The service's state is unknown.")),
         };
@@ -1207,6 +1251,11 @@ impl MainWindow {
                     // being put right
                     match self.ffmpeg_strip(context) {
                         Some(cells) => strip(grid(cells, vec![GridLength::Auto]).min_height(32.0), if self.ffmpeg_download.is_some() { None } else { Some(red) }).into(),
+                        None => View::from(Border::new()),
+                    },
+                    // no yt-dlp: nothing found on YouTube; downloaded here
+                    match self.ytdlp_strip(context) {
+                        Some(cells) => strip(grid(cells, vec![GridLength::Auto]).min_height(32.0), if self.ytdlp_download.is_some() { None } else { Some(red) }).into(),
                         None => View::from(Border::new()),
                     },
                 ))
@@ -1385,6 +1434,64 @@ impl MainWindow {
                     ))
                     .into(),
             );
+        }
+        Some(cells)
+    }
+
+    /// yt-dlp missing: a red strip with Download; downloading: the progress.
+    fn ytdlp_strip(&self, context: &ViewContext<Self>) -> Option<Vec<View>> {
+        let downloading = self.ytdlp_download.as_ref().map(|p| (p.0.load(Ordering::Relaxed), p.1.load(Ordering::Relaxed)));
+        if downloading.is_none() && self.ytdlp_ok != Some(false) {
+            return None;
+        }
+        let icon: View = if downloading.is_some() {
+            ProgressRing::new().is_active(true).width(16.0).height(16.0).into()
+        } else {
+            FontIcon::new().glyph("\u{E7BA}").font_size(16.0).foreground(ThemeBrush::SystemCritical).margin(Thickness::new(0.0, 3.0, 0.0, 0.0)).into()
+        };
+        let text = match downloading {
+            Some((done, total)) if total > 0 => format!(
+                "{} {} % ({} / {} MB)",
+                tr("Stahuji yt-dlp…", "Downloading yt-dlp…"),
+                done * 100 / total,
+                done / 1_000_000,
+                total / 1_000_000
+            ),
+            Some((done, _)) => format!("{} {} MB", tr("Stahuji yt-dlp…", "Downloading yt-dlp…"), done / 1_000_000),
+            None => tr("Chybí yt-dlp: bez něj se video z YouTube nenajde.", "yt-dlp is missing: no YouTube video is found without it.").to_string(),
+        };
+        let mut cells: Vec<View> = vec![
+            Border::new().vertical_alignment(VerticalAlignment::Center).content(icon).into(),
+            TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center).into(),
+        ];
+        match downloading {
+            Some((done, total)) => cells.push(
+                ProgressBar::new()
+                    .grid_column(2)
+                    .width(2.0 * RIGHT_BUTTON + 8.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .maximum(total.max(1) as f64)
+                    .value(done as f64)
+                    .is_indeterminate(total == 0)
+                    .into(),
+            ),
+            None => cells.push(
+                Button::new()
+                    .grid_column(2)
+                    .min_width(RIGHT_BUTTON)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .style(ButtonStyle::Accent)
+                    .content(tr("Stáhnout", "Download"))
+                    .on_click(context.callback(|()| Msg::YtdlpDownload))
+                    .tip(wrap(
+                        tr(
+                            "Stáhne yt-dlp (jeho vlastní sestavení pro Windows, asi 18 MB). Služba ho pak sama aktualizuje.",
+                            "Downloads yt-dlp (its own Windows build, about 18 MB). The service then keeps it up to date.",
+                        ),
+                        50,
+                    ))
+                    .into(),
+            ),
         }
         Some(cells)
     }

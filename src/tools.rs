@@ -1,25 +1,35 @@
-//! The programs Cast Relay runs: ffmpeg (and yt-dlp, see ytdlp::program).
-//! ffmpeg as set (config: ffmpeg): empty, the default, the one in FFmpeg
-//! beside this program (downloaded there by the window), else the PATH's;
-//! "ffmpeg" the PATH's alone; else the file given.
-//! (Windows has no ffmpeg of its own; package managers put it on the
-//! user's PATH, which a service doesn't see.)
+//! The programs Cast Relay runs: ffmpeg and yt-dlp, both beside this
+//! program in folders of their own (FFmpeg, yt-dlp; downloaded there by the
+//! window), else put beside it by hand, else on the PATH. (Windows has
+//! neither; package managers put them on the user's PATH, which a service
+//! doesn't see.)
+//!
+//! ffmpeg as set (config: ffmpeg): empty, the default, looked for so;
+//! "ffmpeg" the PATH's alone; else the file given. yt-dlp updated (yt-dlp
+//! -U) when the receiver starts, daily, and when it fails: YouTube changes,
+//! an old one stops working. The service may write in the yt-dlp folder
+//! alone (given at install).
 
 use std::path::PathBuf;
 
 const EXE: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
 
-#[cfg_attr(not(windows), allow(dead_code))]
-/// Where a downloaded ffmpeg goes: in FFmpeg beside this program (its
-/// DLLs with it; the project's name as it writes it).
-pub fn beside() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("FFmpeg").join(EXE))
+/// This program's folder.
+fn home() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
 }
 
-/// ffmpeg beside this program: in its folder, else put there by hand.
+/// Where a downloaded ffmpeg goes: in FFmpeg (its DLLs with it; the
+/// project's name as it writes it).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn beside() -> Option<PathBuf> {
+    Some(home()?.join("FFmpeg").join(EXE))
+}
+
+/// ffmpeg found beside this program: in FFmpeg, else put there by hand.
 fn found_beside() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    [dir.join("FFmpeg").join(EXE), dir.join(EXE)].into_iter().find(|p| p.is_file())
+    let d = home()?;
+    [d.join("FFmpeg").join(EXE), d.join(EXE)].into_iter().find(|p| p.is_file())
 }
 
 /// The ffmpeg to run for the one set.
@@ -39,13 +49,13 @@ pub fn ffmpeg(set: &str) -> PathBuf {
 #[cfg(windows)]
 const FFMPEG_ZIP: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip";
 
-/// Downloads ffmpeg beside this program; `progress(done, total)` as it
+/// Downloads ffmpeg (see beside); `progress(done, total)` as it
 /// goes (total 0 when not known).
 #[cfg(windows)]
 pub fn download_ffmpeg(progress: &dyn Fn(u64, u64)) -> anyhow::Result<PathBuf> {
     use anyhow::Context;
     use std::io::{Read, Write};
-    let dest = beside().context("cannot find this program's folder")?;
+    let dest = beside().context("cannot find where ffmpeg goes")?;
     let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).build();
     let resp = agent.get(FFMPEG_ZIP).call().context("downloading ffmpeg")?;
     let total: u64 = resp.header("Content-Length").and_then(|l| l.parse().ok()).unwrap_or(0);
@@ -104,4 +114,84 @@ mod tests {
         let d = super::ffmpeg("");
         assert!(d == std::path::PathBuf::from("ffmpeg") || d.is_file());
     }
+}
+
+const YTDLP: &str = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+
+/// yt-dlp's folder beside this program (the service may write in it).
+pub fn ytdlp_folder() -> Option<PathBuf> {
+    Some(home()?.join("yt-dlp"))
+}
+
+/// Where yt-dlp goes when downloaded.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn ytdlp_home() -> Option<PathBuf> {
+    Some(ytdlp_folder()?.join(YTDLP))
+}
+
+/// The yt-dlp to run.
+pub fn ytdlp() -> PathBuf {
+    let found = home().and_then(|d| [d.join("yt-dlp").join(YTDLP), d.join(YTDLP)].into_iter().find(|p| p.is_file()));
+    found.unwrap_or_else(|| PathBuf::from(YTDLP))
+}
+
+/// Updates yt-dlp (its own -U, when it may write where it is); whether it
+/// changed.
+pub fn update_ytdlp() -> anyhow::Result<bool> {
+    use anyhow::Context;
+    let program = ytdlp();
+    let mut cmd = std::process::Command::new(&program);
+    cmd.arg("-U");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().context("running yt-dlp -U")?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        anyhow::bail!("yt-dlp -U: {}", text.trim());
+    }
+    let updated = text.contains("Updated yt-dlp to");
+    if updated {
+        crate::info!("yt-dlp: {}", text.lines().find(|l| l.contains("Updated yt-dlp to")).unwrap_or("updated").trim());
+    } else {
+        crate::debug!("yt-dlp: {}", text.lines().last().unwrap_or("").trim());
+    }
+    Ok(updated)
+}
+
+/// yt-dlp's Windows build (its own release), 18 MB.
+#[cfg(windows)]
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+
+/// Downloads yt-dlp (see ytdlp_home); `progress(done, total)`.
+#[cfg(windows)]
+pub fn download_ytdlp(progress: &dyn Fn(u64, u64)) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+    use std::io::{Read, Write};
+    let dest = ytdlp_home().context("cannot find where yt-dlp goes")?;
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d).with_context(|| format!("cannot create {}", d.display()))?;
+    }
+    let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).build();
+    let resp = agent.get(YTDLP_URL).call().context("downloading yt-dlp")?;
+    let total: u64 = resp.header("Content-Length").and_then(|l| l.parse().ok()).unwrap_or(0);
+    let tmp = dest.with_extension("exe.part");
+    let mut file = std::fs::File::create(&tmp).with_context(|| format!("cannot write {}", tmp.display()))?;
+    let mut body = resp.into_reader();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut done = 0u64;
+    loop {
+        let n = body.read(&mut buf).context("downloading yt-dlp")?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])?;
+        done += n as u64;
+        progress(done, total);
+    }
+    drop(file);
+    std::fs::rename(&tmp, &dest).with_context(|| format!("cannot write {}", dest.display()))?;
+    Ok(dest)
 }

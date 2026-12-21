@@ -670,6 +670,13 @@ impl Ctx {
 
 /// Runs the receiver for the renderer until the process ends.
 pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
+    // yt-dlp kept up to date (YouTube changes): now, then daily
+    std::thread::spawn(|| loop {
+        if let Err(e) = crate::tools::update_ytdlp() {
+            crate::debug!("{e:#}");
+        }
+        std::thread::sleep(Duration::from_secs(24 * 3600));
+    });
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
     let renderer_ip = renderer.ip().context("the renderer's address")?;
     let local = match dial::local_address(renderer_ip)? {

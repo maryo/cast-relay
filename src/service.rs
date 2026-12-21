@@ -298,6 +298,21 @@ mod windows_impl {
             let _ = command("takeown.exe", &["/F", &all, "/A"]);
             must("icacls.exe", &[&all, "/reset", "/T", "/C", "/Q"])?;
         }
+        // yt-dlp in a folder of its own beside the program, which the
+        // service may write in (it updates yt-dlp); one put beside the
+        // program by hand moved into it
+        if let Some(ytdlp) = crate::tools::ytdlp_folder() {
+            std::fs::create_dir_all(&ytdlp).with_context(|| format!("cannot create {}", ytdlp.display()))?;
+            if let Some(loose) = ytdlp.parent().map(|d| d.join("yt-dlp.exe")).filter(|p| p.is_file()) {
+                let into = ytdlp.join("yt-dlp.exe");
+                if !into.exists() {
+                    std::fs::rename(&loose, &into).with_context(|| format!("cannot move {}", loose.display()))?;
+                }
+            }
+            // Local Service: S-1-5-19
+            let folder = ytdlp.to_string_lossy().to_string();
+            must("icacls.exe", &[&folder, "/grant", "*S-1-5-19:(OI)(CI)M", "/Q"])?;
+        }
         if let Some(from) = from {
             for f in ["config.json", "state.json"] {
                 let (src, dst) = (from.join(f), dir.join(f));

@@ -216,24 +216,29 @@ pub fn choose(info: &Value, max_height: u32, languages: &[String], prefer_origin
 
 /// yt-dlp: next to this program, else from PATH.
 pub fn program() -> PathBuf {
-    let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join(name)))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from(name))
+    crate::tools::ytdlp()
 }
 
-/// yt-dlp's JSON of the video at `url`.
+/// yt-dlp's JSON of the video at `url`; failing, yt-dlp updated (YouTube
+/// changes, an old one stops working) and asked again.
 pub fn info(url: &str) -> anyhow::Result<Value> {
-    let out = Command::new(program())
-        .args(["-J", "--no-playlist", "--no-warnings", url])
-        .output()
-        .context("running yt-dlp")?;
-    if !out.status.success() {
-        bail!("yt-dlp: {}", String::from_utf8_lossy(&out.stderr).trim());
+    let ask = || -> anyhow::Result<Value> {
+        let out = Command::new(program())
+            .args(["-J", "--no-playlist", "--no-warnings", url])
+            .output()
+            .context("running yt-dlp")?;
+        if !out.status.success() {
+            bail!("yt-dlp: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        serde_json::from_slice(&out.stdout).context("yt-dlp's JSON")
+    };
+    match ask() {
+        Ok(v) => Ok(v),
+        Err(e) => match crate::tools::update_ytdlp() {
+            Ok(true) => ask(),
+            _ => Err(e),
+        },
     }
-    serde_json::from_slice(&out.stdout).context("yt-dlp's JSON")
 }
 
 /// The YouTube video ID of a URL (watch?v=, youtu.be/, shorts/), or the

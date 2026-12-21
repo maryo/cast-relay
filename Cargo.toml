@@ -3,7 +3,7 @@ name = "cast-relay"
 version = "0.1.0"
 edition = "2021"
 description = "Plays casts on a DLNA TV: YouTube from the phone to an older TV in H.264"
-license = "GPL-3.0-or-later"
+license = "MIT"
 
 [dependencies]
 anyhow = "1"

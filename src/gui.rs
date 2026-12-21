@@ -168,7 +168,7 @@ const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 /// Containers offered, as config.json has them.
 const CONTAINERS: [&str; 2] = ["matroska", "mpegts"];
 
-/// Languages offered: Debian's iso-codes' (as dms's window).
+/// Languages offered: the Unicode CLDR's names (see languages).
 use crate::languages::LANGUAGES;
 
 /// A language's name, its code when not offered.

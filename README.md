@@ -120,7 +120,9 @@ build/build.sh test
 
 ## Licence
 
-GPL-3.0-or-later. The service wrapper bundled into the Windows build is
-[WinSW](https://github.com/winsw/winsw) (MIT, see `licenses/WinSW.txt`).
-FFmpeg and yt-dlp are not bundled; they are downloaded from their own
-releases (FFmpeg: BtbN's builds, linked from ffmpeg.org).
+MIT (see `LICENSE`). Bundled into the Windows build: the service wrapper
+[WinSW](https://github.com/winsw/winsw) (MIT, `licenses/WinSW.txt`). The
+language names come from the [Unicode CLDR](https://cldr.unicode.org/)
+(Unicode License v3, `licenses/CLDR.txt`). FFmpeg and yt-dlp are not
+bundled; they are downloaded from their own releases (FFmpeg: BtbN's
+builds, linked from ffmpeg.org) and run as programs of their own.

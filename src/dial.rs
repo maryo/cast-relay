@@ -17,7 +17,7 @@ use tiny_http::{Header, Method, Request, Response};
 pub const DEVICE_TYPE: &str = "urn:dial-multiscreen-org:device:dial:1";
 pub const SERVICE_TYPE: &str = "urn:dial-multiscreen-org:service:dial:1";
 const SSDP_ADDR: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
-const SERVER: &str = "Windows/10.0 UPnP/1.1 castrelay/0.1";
+const SERVER: &str = "Windows/10.0 UPnP/1.1 cast-relay/0.1";
 
 /// The DIAL screen.
 pub struct Dial {
@@ -42,7 +42,7 @@ pub fn device_description(base: &str, uuid: &str, name: &str) -> String {
             r#"<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0">"#,
             "<specVersion><major>1</major><minor>0</minor></specVersion><URLBase>{base}</URLBase>",
             "<device><deviceType>{dt}</deviceType><friendlyName>{name}</friendlyName>",
-            "<manufacturer>castrelay</manufacturer><modelName>castrelay</modelName><UDN>uuid:{uuid}</UDN>",
+            "<manufacturer>Cast Relay</manufacturer><modelName>Cast Relay</modelName><UDN>uuid:{uuid}</UDN>",
             "<serviceList><service><serviceType>{st}</serviceType><serviceId>urn:dial-multiscreen-org:serviceId:dial</serviceId>",
             "<controlURL>/dial/notfound</controlURL><eventSubURL>/dial/notfound</eventSubURL><SCPDURL>/dial/notfound</SCPDURL>",
             "</service></serviceList></device></root>"

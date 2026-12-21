@@ -114,8 +114,8 @@ impl Layout {
         let info = {
             let mut p = uint(0x2AD7B1, 1_000_000, 4); // TimecodeScale 1 ms (TVs take only that)
             p.extend(element(0x4489, &(duration * 1000.0).to_be_bytes())); // Duration
-            p.extend(element(0x4D80, b"castrelay")); // MuxingApp
-            p.extend(element(0x5741, b"castrelay")); // WritingApp
+            p.extend(element(0x4D80, b"Cast Relay")); // MuxingApp
+            p.extend(element(0x5741, b"Cast Relay")); // WritingApp
             element(INFO, &p)
         };
         // positions fixed-size, so that the Cues' size is known before them

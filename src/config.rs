@@ -1,6 +1,6 @@
 //! config.json – the settings.
 //!
-//! Windows: %APPDATA%\castrelay\config.json, Linux: ~/.config/castrelay/config.json
+//! Windows: %APPDATA%\cast-relay\config.json, Linux: ~/.config/cast-relay/config.json
 //! (as Episodist keeps its). Options on the command line override them.
 
 use std::path::{Path, PathBuf};
@@ -78,7 +78,8 @@ impl Default for Config {
     }
 }
 
-/// castrelay's folder of settings: %APPDATA%\castrelay (~/.config/castrelay).
+/// Cast Relay's folder of settings: %APPDATA%\cast-relay (~/.config/cast-relay);
+/// the folder of its old name, castrelay, is moved there (phones stay paired).
 pub fn dir() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
@@ -87,7 +88,13 @@ pub fn dir() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     };
-    base.unwrap_or_else(|| PathBuf::from(".")).join("castrelay")
+    let base = base.unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("cast-relay");
+    let old = base.join("castrelay");
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::rename(&old, &dir);
+    }
+    dir
 }
 
 /// state.json (what a receiver keeps across runs) beside the config.
@@ -132,7 +139,7 @@ mod tests {
 
     #[test]
     fn missing_file_written_with_defaults() {
-        let dir = std::env::temp_dir().join(format!("castrelay-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cast-relay-test-{}", std::process::id()));
         let path = dir.join("config.json");
         let c = Config::load(&path).unwrap();
         assert_eq!(c, Config::default());

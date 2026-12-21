@@ -92,7 +92,7 @@ pub fn default_name(renderer: &str, max_height: u32) -> String {
         h if h >= 720 => "HD".to_string(),
         h => format!("{h}p"),
     };
-    let base = if renderer.trim().is_empty() { "castrelay" } else { renderer.trim() };
+    let base = if renderer.trim().is_empty() { "Cast Relay" } else { renderer.trim() };
     format!("{base} ({quality})")
 }
 
@@ -105,7 +105,7 @@ mod status {
     pub const STOPPED: i32 = 4;
 }
 
-/// What castrelay keeps across runs, so that phones stay paired (state.json
+/// What Cast Relay keeps across runs, so that phones stay paired (state.json
 /// beside the config).
 fn load_or_create_identity(agent: &ureq::Agent, path: &std::path::Path) -> anyhow::Result<(Identity, String)> {
     if let Ok(text) = std::fs::read_to_string(&path) {
@@ -680,7 +680,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
     cache::clean(&cache::root());
     let server = StreamServer::start(opts.config.port, opts.config.ffmpeg.clone(), Some(dial))?;
     dial::serve_ssdp(local, server.port, uuid)?;
-    let mut session = Session::new(identity, &opts.name, "castrelay");
+    let mut session = Session::new(identity, &opts.name, "Cast Relay");
     let first = session.begin().context("starting the Lounge session")?;
     eprintln!("{} is on the network at http://{local}:{}/dial/device-desc.xml, for {renderer}", opts.name, server.port);
     let session = Arc::new(Mutex::new(session));
@@ -785,6 +785,6 @@ mod tests {
     fn names() {
         assert_eq!(default_name("[TV]Samsung LED55", 1080), "[TV]Samsung LED55 (Full HD)");
         assert_eq!(default_name("Living room", 720), "Living room (HD)");
-        assert_eq!(default_name("", 480), "castrelay (480p)");
+        assert_eq!(default_name("", 480), "Cast Relay (480p)");
     }
 }

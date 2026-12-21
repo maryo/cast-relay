@@ -17,19 +17,19 @@ use crate::ytdlp::Stream;
 const CHUNK: u64 = 10 * 1024 * 1024;
 /// How many times faster than it plays a stream is downloaded: gently, one
 /// connection at a modest rate, as a player would, so that YouTube doesn't
-/// take it for a robot (it refused segments when castrelay fetched them at
+/// take it for a robot (it refused segments when Cast Relay fetched them at
 /// full speed alongside the stream).
 pub const READ_RATE: f64 = 3.0;
 const TRIES: u32 = 5;
 
-/// The folder streams are downloaded to: castrelay's in the temporary
+/// The folder streams are downloaded to: Cast Relay's in the temporary
 /// folder.
 pub fn root() -> PathBuf {
-    std::env::temp_dir().join("castrelay")
+    std::env::temp_dir().join("cast-relay")
 }
 
 /// Removes what earlier runs left in `root`: its folders not written to
-/// for a day (another castrelay may be running and downloading).
+/// for a day (another Cast Relay may be running and downloading).
 pub fn clean(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else { return };
     for e in entries.flatten() {
@@ -124,7 +124,7 @@ fn download(agent: &ureq::Agent, s: &Stream, path: &Path) -> anyhow::Result<()> 
 }
 
 /// Prepares the local copy of `s` in `dir`: an HLS stream's segment cache
-/// now (its segments are served through castrelay from the start, see
+/// now (its segments are served through Cast Relay from the start, see
 /// hls), downloading once activated.
 pub fn prepare(s: &Stream, dir: &Path, local: &Local) {
     if !s.is_hls() {

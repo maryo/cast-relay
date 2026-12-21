@@ -1,6 +1,6 @@
 //! An HLS stream's segments downloaded in the background, gently, from
 //! where it plays. ffmpeg is given a playlist whose segments are served by
-//! castrelay (/hls/...): from the disk when downloaded, else fetched whole
+//! Cast Relay (/hls/...): from the disk when downloaded, else fetched whole
 //! from the server first. A seek into what is downloaded is quick before
 //! the whole stream is, and ffmpeg never reads YouTube slowly: a connection
 //! it left open while the renderer paused was closed by YouTube, and the
@@ -163,7 +163,7 @@ impl SegmentCache {
         self.next.store(self.playlist.index_at(t), Ordering::Relaxed);
     }
 
-    /// A playlist file for ffmpeg, its segments at `base`/<n>.ts (castrelay's
+    /// A playlist file for ffmpeg, its segments at `base`/<n>.ts (Cast Relay's
     /// server, see segment).
     pub fn playlist_file(&self, base: &str) -> std::io::Result<PathBuf> {
         let n = self.renders.fetch_add(1, Ordering::Relaxed);

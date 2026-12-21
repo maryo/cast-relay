@@ -195,7 +195,7 @@ impl Session {
 
     fn device_info(&self) -> String {
         serde_json::json!({
-            "brand": "castrelay", "model": "DLNA", "year": 0, "os": "Windows", "osVersion": "10.0",
+            "brand": "Cast Relay", "model": "DLNA", "year": 0, "os": "Windows", "osVersion": "10.0",
             "chipset": "", "clientName": "TVHTML5", "dialAdditionalDataSupportLevel": "unsupported",
             "mdxDialServerType": "MDX_DIAL_SERVER_TYPE_UNKNOWN"
         })

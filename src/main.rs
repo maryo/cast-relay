@@ -1,4 +1,4 @@
-//! castrelay: plays casts on a DLNA TV.
+//! Cast Relay: plays casts on a DLNA TV.
 
 mod cache;
 mod config;
@@ -10,6 +10,7 @@ mod mkv;
 mod receiver;
 mod renderer;
 mod server;
+mod service;
 mod soap;
 mod stream;
 mod subtitles;
@@ -28,7 +29,7 @@ use renderer::Renderer;
 #[command(version, about = "Plays casts on a DLNA TV")]
 struct Cli {
     /// config.json to use instead of the default one
-    /// (%APPDATA%\\castrelay\\config.json).
+    /// (%APPDATA%\\cast-relay\\config.json).
     #[arg(long, global = true)]
     config: Option<std::path::PathBuf>,
     #[command(subcommand)]
@@ -100,7 +101,7 @@ enum Command {
         #[arg(short, long, alias = "renderer")]
         device: String,
         /// The title the device shows.
-        #[arg(short, long, default_value = "castrelay")]
+        #[arg(short, long, default_value = "Cast Relay")]
         title: String,
         /// The MIME type; by the URL's extension when not given.
         #[arg(long)]
@@ -129,6 +130,19 @@ enum Command {
         /// From when to play it (H:MM:SS, MM:SS or seconds).
         #[arg(long, default_value = "0")]
         at: String,
+    },
+    /// The service receiving casts in the background, started with the
+    /// computer (Windows: as LocalService, its config and log in
+    /// %ProgramData%\\cast-relay; installing asks to run as an administrator).
+    Service {
+        /// install, uninstall, start, stop, restart or status
+        action: String,
+        #[arg(long, hide = true)]
+        user_sid: Option<String>,
+        #[arg(long, hide = true)]
+        from: Option<std::path::PathBuf>,
+        #[arg(long, hide = true)]
+        error_file: Option<std::path::PathBuf>,
     },
     /// Serve a video's stream without playing it anywhere (for testing).
     Serve {
@@ -266,7 +280,18 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Receive { settings, name, play, at } => {
             let c = settings.over(load_config(&cli.config)?);
-            let r = renderer::find(&agent, &renderer_of(&c)?)?;
+            // a service starts with the computer, the TV may be off: it is
+            // looked for until it answers
+            let which = renderer_of(&c)?;
+            let r = loop {
+                match renderer::find(&agent, &which) {
+                    Ok(r) => break r,
+                    Err(e) => {
+                        eprintln!("{e:#}; looking again in 30 s");
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
+                }
+            };
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
             let name = name
                 .or_else(|| c.name.clone().filter(|n| !n.trim().is_empty()))
@@ -294,6 +319,9 @@ fn main() -> anyhow::Result<()> {
             loop {
                 std::thread::park();
             }
+        }
+        Command::Service { action, user_sid, from, error_file } => {
+            service::run(&action, service::Elevated { user_sid, from, error_file })?
         }
         Command::Pause { device } => renderer::find(&agent, &device)?.pause(&agent)?,
         Command::Resume { device } => renderer::find(&agent, &device)?.play(&agent)?,

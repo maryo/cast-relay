@@ -1,4 +1,4 @@
-# Build image for castrelay: Linux host, Windows (MSVC) target via cargo-xwin.
+# Build image for Cast Relay: Linux host, Windows (MSVC) target via cargo-xwin.
 # The MSVC CRT and Windows SDK are downloaded by cargo-xwin at build time into a cache
 # volume; they are not part of this image (Microsoft's license does not allow redistributing them).
 FROM rust:1-bookworm

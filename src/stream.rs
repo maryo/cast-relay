@@ -330,7 +330,7 @@ fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, kind: &str, sta
     if let Some(c) = local.hls() {
         c.hint(start.as_secs_f64());
         if let Ok(p) = c.playlist_file(&crate::server::hls_base(kind)) {
-            // the segments through castrelay's server (see hls)
+            // the segments through Cast Relay's server (see hls)
             for a in ["-protocol_whitelist", "file,http,tcp", "-http_persistent", "0"] {
                 args.push(a.into());
             }

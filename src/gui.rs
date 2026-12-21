@@ -65,6 +65,18 @@ fn wrap(text: &str, width: usize) -> String {
     out
 }
 
+/// The program's icon, its image of the size (PNG).
+const ICON: &[u8] = include_bytes!("../package/cast-relay.ico");
+
+fn icon_png(size: u8) -> Option<&'static [u8]> {
+    let count = u16::from_le_bytes([ICON[4], ICON[5]]) as usize;
+    (0..count).find_map(|i| {
+        let at = 6 + 16 * i;
+        let field = |o: usize| u32::from_le_bytes([ICON[at + o], ICON[at + o + 1], ICON[at + o + 2], ICON[at + o + 3]]) as usize;
+        (ICON[at] == size).then(|| &ICON[field(12)..field(12) + field(8)])
+    })
+}
+
 // ------------------------------------------------------------------ entry point
 
 #[derive(Clone, PartialEq)]
@@ -417,7 +429,11 @@ impl Component for MainWindow {
     fn view(&self, _input: &Input, context: &mut ViewContext<Self>) -> View {
         context.window_visuals(WindowVisuals::new().backdrop(SystemBackdrop::Mica).theme(theme()));
         context.window_title("Cast Relay");
-        let title_bar = TitleBar::new().title("Cast Relay");
+        // the title bar with the program's icon (the taskbar takes it from the program itself)
+        let mut title_bar = TitleBar::new().title("Cast Relay");
+        if let Some(png) = icon_png(16) {
+            title_bar = title_bar.icon(Icon::image_data(EncodedImage::from_static(png)));
+        }
         let content = Grid::new()
             .margin(Thickness::new(16.0, 4.0, 16.0, 16.0))
             .row_spacing(10.0)

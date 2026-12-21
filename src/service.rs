@@ -188,10 +188,17 @@ mod windows_impl {
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot make {}", dir.display()))?;
         let d = dir.display().to_string();
         let user = format!("*{sid}:(OI)(CI)M");
-        must(
-            "icacls.exe",
-            &[&d, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-19:(OI)(CI)M", &user, "/T", "/Q"],
-        )?;
+        must("icacls.exe", &[&d, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-19:(OI)(CI)M", &user, "/Q"])?;
+        // what is in it already (installed before) inherits that: only the
+        // folder's own access is set above, files given theirs would have
+        // none
+        // (the service's own files, its logs, are LocalService's: taken over
+        // by administrators first, as one without access can't be changed)
+        if std::fs::read_dir(&dir).is_ok_and(|mut e| e.next().is_some()) {
+            let all = format!(r"{d}\*");
+            let _ = command("takeown.exe", &["/F", &all, "/A"]);
+            must("icacls.exe", &[&all, "/reset", "/T", "/C", "/Q"])?;
+        }
         if let Some(from) = from {
             for f in ["config.json", "state.json"] {
                 let (src, dst) = (from.join(f), dir.join(f));

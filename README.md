@@ -1,11 +1,19 @@
 # Cast Relay
 
-Cast YouTube to a TV that can't take casts: Cast Relay shows up in the
-YouTube app as a screen to cast to, and plays what is cast on a DLNA TV
-on the same network, converted to what the TV plays (H.264, AC-3).
+Cast YouTube to a TV in full quality, when its own YouTube app won't:
+Cast Relay shows up in the YouTube app as a screen to cast to, and plays
+what is cast on a DLNA TV on the same network, converted to what the TV
+plays (H.264, AC-3).
 
-Made for an older Samsung TV (UE55H6200, 2014) whose YouTube app no longer
-works, but any DLNA renderer will do.
+## Why
+
+Older smart TVs still have a YouTube app, but a limited one: on an older
+Samsung (UE55H6200, 2014) it offers 720p at most, though the TV's screen
+is Full HD and its player plays Full HD videos. That player still plays
+what it is sent over DLNA, in full quality. Cast Relay takes the
+video from YouTube in the quality chosen and sends it to the TV that way,
+with the audio tracks and subtitles wanted, while the phone stays the
+remote, as when casting to a TV that casts. Any DLNA renderer will do.
 
 ![The Cast Relay window](docs/window.png)
 

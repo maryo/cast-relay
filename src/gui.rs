@@ -493,7 +493,7 @@ impl MainWindow {
 fn networks_here() -> Vec<(String, String)> {
     use std::os::windows::process::CommandExt;
     let names: std::collections::HashMap<u32, String> = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-NetConnectionProfile | ForEach-Object { \"$($_.InterfaceIndex)=$($_.Name)\" }"])
+        .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-NetConnectionProfile | ForEach-Object { \"$($_.InterfaceIndex)=$($_.Name)\" }"])
         .creation_flags(0x0800_0000)
         .output()
         .map(|o| {
@@ -1122,8 +1122,15 @@ impl MainWindow {
                 );
             }
         }
-        if list.is_empty() && children.is_empty() {
-            children.push(TextBlock::new().text(tr("Žádná síť: Cast Relay se nikde neukáže.", "No network: Cast Relay shows nowhere.")).opacity(0.8).into());
+        // none chosen: served nowhere (but on networks without a router)
+        if list.is_empty() {
+            children.push(
+                TextBlock::new()
+                    .text(tr("Žádná síť: Cast Relay nebude dostupný nikde.", "No network: Cast Relay won't be served anywhere."))
+                    .foreground(ThemeBrush::SystemCritical)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+            );
         }
         Grid::new().grid_column(1).children(vec![StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(children).into()])
     }

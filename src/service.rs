@@ -216,7 +216,7 @@ mod windows_impl {
     pub fn firewall() -> Result<Firewall> {
         let exe = std::env::current_exe().context("cannot find cast-relay.exe")?;
         let script = format!(
-            "$ErrorActionPreference = 'SilentlyContinue'; \
+            "$ErrorActionPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; \
              $c = @(Get-NetConnectionProfile | ForEach-Object {{ $_.NetworkCategory.ToString() }}); \
              $e = @(Get-NetFirewallProfile | Where-Object {{ $_.Enabled -eq 'True' }} | ForEach-Object {{ $_.Name }}); \
              $r = @(Get-NetFirewallApplicationFilter -Program '{}' | Get-NetFirewallRule | \

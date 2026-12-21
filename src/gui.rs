@@ -1863,23 +1863,42 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            CheckBox::new()
+            // the subtitles' two choices close together, as Windows lists
+            // check boxes (a row apart they looked further than the fields:
+            // a box is smaller than its row)
+            StackPanel::new()
                 .grid_row(7)
                 .grid_column(1)
-                .is_checked(self.config.automatic_subtitles)
-                .content(checkbox_text(tr("Automatické titulky YouTube", "YouTube's automatic subtitles")))
-                .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::AutomaticSubtitles(v.unwrap_or(false))))
-                .tip(wrap(
-                    tr(
-                        "Titulky z rozpoznané řeči, když video nemá vlastní titulky v žádném z jazyků. Bývají nepřesné a se zvukovými poznámkami („[hudba]“). Strojově přeložené titulky YouTube nevydá.",
-                        "Subtitles from recognized speech when the video has no own subtitles in any of the languages. Often wrong, with sound notes (“[music]”). YouTube gives no machine translations.",
-                    ),
-                    50,
-                ))
+                .children(vec![
+                    CheckBox::new()
+                        .is_checked(self.config.automatic_subtitles)
+                        .content(checkbox_text(tr("Automatické titulky YouTube", "YouTube's automatic subtitles")))
+                        .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::AutomaticSubtitles(v.unwrap_or(false))))
+                        .tip(wrap(
+                            tr(
+                                "Titulky z rozpoznané řeči, když video nemá vlastní titulky v žádném z jazyků. Bývají nepřesné a se zvukovými poznámkami („[hudba]“). Strojově přeložené titulky YouTube nevydá.",
+                                "Subtitles from recognized speech when the video has no own subtitles in any of the languages. Often wrong, with sound notes (“[music]”). YouTube gives no machine translations.",
+                            ),
+                            50,
+                        ))
+                        .into(),
+                    CheckBox::new()
+                        .is_checked(self.config.burn_in_subtitles)
+                        .content(checkbox_text(tr("Vypálit titulky do obrazu", "Burn the subtitles into the picture")))
+                        .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::BurnIn(v.unwrap_or(false))))
+                        .tip(wrap(
+                            tr(
+                                "Titulky jako součást obrazu, vždy zobrazené: pro zařízení, která titulky neukazují. Vypnout je pak nejde.",
+                                "Subtitles as part of the picture, always shown: for devices that show no subtitles. They can't be switched off then.",
+                            ),
+                            50,
+                        ))
+                        .into(),
+                ])
                 .into(),
-            heading(tr("Formát", "Format"), 9),
+            heading(tr("Formát", "Format"), 8),
             ComboBox::new()
-                .grid_row(9)
+                .grid_row(8)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1898,7 +1917,7 @@ impl MainWindow {
                 ))
                 .into(),
             CheckBox::new()
-                .grid_row(10)
+                .grid_row(9)
                 .grid_column(1)
                 .is_checked(self.config.volume_control)
                 .content(checkbox_text(tr("Ovládat hlasitost zařízení z aplikací", "Control the device's volume from the apps")))
@@ -1907,20 +1926,6 @@ impl MainWindow {
                     tr(
                         "Hlasitost v aplikaci, ze které video posíláte, mění hlasitost zařízení. Vypnuté: hlasitost zařízení zůstane, jak je (třeba když ji ovládáte na zesilovači).",
                         "The volume in the app the video is sent from sets the device's. Off: the device's volume is left as it is (when an amplifier is turned instead, say).",
-                    ),
-                    50,
-                ))
-                .into(),
-            CheckBox::new()
-                .grid_row(8)
-                .grid_column(1)
-                .is_checked(self.config.burn_in_subtitles)
-                .content(checkbox_text(tr("Vypálit titulky do obrazu", "Burn the subtitles into the picture")))
-                .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::BurnIn(v.unwrap_or(false))))
-                .tip(wrap(
-                    tr(
-                        "Titulky jako součást obrazu, vždy zobrazené: pro zařízení, která titulky neukazují. Vypnout je pak nejde.",
-                        "Subtitles as part of the picture, always shown: for devices that show no subtitles. They can't be switched off then.",
                     ),
                     50,
                 ))
@@ -2067,7 +2072,7 @@ impl MainWindow {
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0))
                     .columns([GridLength::Pixel(190.0), GridLength::STAR])
-                    .rows(vec![GridLength::Auto; 11])
+                    .rows(vec![GridLength::Auto; 10])
                     .column_spacing(12.0)
                     .row_spacing(10.0)
                     .children(if self.tab == 1 { advanced } else { rows }),

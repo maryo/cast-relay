@@ -1249,8 +1249,9 @@ impl MainWindow {
                 ))
                 .text_wrapping(TextWrapping::Wrap)
                 .into(),
-            check(service::PRIVATE, tr("Soukromé sítě, třeba doma", "Private networks, such as at home")),
-            check(service::PUBLIC, tr("Veřejné sítě, třeba v kavárně", "Public networks, such as in a café")),
+            // as Windows 11 tells them: public is its default, at home too
+            check(service::PRIVATE, tr("Soukromé sítě (důvěryhodné)", "Private networks (trusted)")),
+            check(service::PUBLIC, tr("Veřejné sítě (výchozí ve Windows 11, i doma)", "Public networks (Windows 11's default, at home too)")),
         ];
         // domain networks (an organisation's) only on one
         if current & service::DOMAIN != 0 {
@@ -1259,8 +1260,8 @@ impl MainWindow {
         parts.push(
             TextBlock::new()
                 .text(tr(
-                    "Povolený ve veřejných sítích je Cast Relay vidět v každé, ke které se počítač připojí.",
-                    "Allowed on public networks, Cast Relay is seen on every one this computer joins.",
+                    "Povolený ve veřejných sítích je Cast Relay dostupný v každé, ke které se počítač připojí (v kavárně taky).",
+                    "Allowed on public networks, Cast Relay is served on every one this computer joins (a café's too).",
                 ))
                 .text_wrapping(TextWrapping::Wrap)
                 .opacity(0.8)
@@ -1270,8 +1271,8 @@ impl MainWindow {
             parts.push(
                 TextBlock::new()
                     .text(tr(
-                        "Tento počítač je ve veřejné síti, jak ji Windows označily. Aby byl Cast Relay vidět jen doma, nastavte domácí síť jako soukromou.",
-                        "This computer is on a public network, as Windows marked it. To have Cast Relay seen only at home, make your home network private.",
+                        "Tento počítač je ve veřejné síti. Aby byl Cast Relay dostupný jen doma, nastavte domácí síť jako soukromou, nebo na záložce Pokročilé zvolte Dostupnost v sítích: Jen zaškrtnuté sítě.",
+                        "This computer is on a public network. To have Cast Relay served only at home, make your home network private, or on the Advanced tab choose Networks served: Only those ticked.",
                     ))
                     .text_wrapping(TextWrapping::Wrap)
                     .opacity(0.8)

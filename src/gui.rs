@@ -370,6 +370,7 @@ enum Msg {
     AutomaticSubtitles(bool),
     Container(Option<usize>),
     BurnIn(bool),
+    VolumeControl(bool),
     Port(String),
     Ffmpeg(String),
     FfmpegBrowse,
@@ -869,6 +870,7 @@ impl Component for MainWindow {
                 }
             }
             Msg::BurnIn(v) => self.config.burn_in_subtitles = v,
+            Msg::VolumeControl(v) => self.config.volume_control = v,
             Msg::Port(p) => self.port = p,
             Msg::Ffmpeg(f) => {
                 // empty: the default, looked for in FFmpeg by Cast Relay, then by the PATH
@@ -1896,6 +1898,20 @@ impl MainWindow {
                 ))
                 .into(),
             CheckBox::new()
+                .grid_row(10)
+                .grid_column(1)
+                .is_checked(self.config.volume_control)
+                .content(checkbox_text(tr("Ovládat hlasitost zařízení z aplikací", "Control the device's volume from the apps")))
+                .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::VolumeControl(v.unwrap_or(false))))
+                .tip(wrap(
+                    tr(
+                        "Hlasitost v aplikaci, ze které video posíláte, mění hlasitost zařízení. Vypnuté: hlasitost zařízení zůstane, jak je (třeba když ji ovládáte na zesilovači).",
+                        "The volume in the app the video is sent from sets the device's. Off: the device's volume is left as it is (when an amplifier is turned instead, say).",
+                    ),
+                    50,
+                ))
+                .into(),
+            CheckBox::new()
                 .grid_row(8)
                 .grid_column(1)
                 .is_checked(self.config.burn_in_subtitles)
@@ -2051,7 +2067,7 @@ impl MainWindow {
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0))
                     .columns([GridLength::Pixel(190.0), GridLength::STAR])
-                    .rows(vec![GridLength::Auto; 10])
+                    .rows(vec![GridLength::Auto; 11])
                     .column_spacing(12.0)
                     .row_spacing(10.0)
                     .children(if self.tab == 1 { advanced } else { rows }),

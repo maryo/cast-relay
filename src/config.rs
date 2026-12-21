@@ -52,6 +52,10 @@ pub struct Config {
     /// Subtitles burnt into the picture; else given to the renderer as a
     /// file (Samsung TVs show one, switched on and off on their remote).
     pub burn_in_subtitles: bool,
+    /// The apps' volume sets the device's (and the device's is shown in
+    /// them); off, the default: the device's volume left alone (one kept
+    /// fixed, an amplifier turned instead), the apps' slider moving nothing.
+    pub volume_control: bool,
     /// The height of burnt in letters, in percent of the picture's; 0: the
     /// default (7.6).
     pub burn_in_text_size: f64,
@@ -125,6 +129,7 @@ impl Default for Config {
             automatic_subtitles: false,
             container: "mpegts".into(),
             burn_in_subtitles: false,
+            volume_control: false,
             burn_in_text_size: 0.0,
             port: 18100,
             ffmpeg: String::new(),

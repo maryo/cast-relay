@@ -296,6 +296,16 @@ impl Ctx {
             "setVolume" => {
                 let volume: Option<u32> = m.field("volume").parse().ok();
                 let muted = m.field("muted");
+                // the device's volume left alone: the apps' kept as they set
+                // it, so their slider stays where it was put
+                if !self.opts.config.volume_control {
+                    let mut state = self.state.lock().unwrap();
+                    let (v, m) = state.volume.unwrap_or((100, false));
+                    state.volume = Some((volume.map(|v| v.min(100)).unwrap_or(v), if muted.is_empty() { m } else { muted == "true" }));
+                    drop(state);
+                    self.send(vec![("onVolumeChanged", self.volume_fields())]);
+                    return;
+                }
                 if let Some(v) = volume {
                     self.act(|r, a| r.set_volume(a, v.min(100)));
                 }
@@ -312,7 +322,8 @@ impl Ctx {
     /// The renderer's volume, for the phones (full when it can't say).
     fn volume_fields(&self) -> Value {
         let known = self.state.lock().unwrap().volume;
-        let (v, m) = known.or_else(|| self.renderer.volume(&self.agent).ok()).unwrap_or((100, false));
+        let asked = || if self.opts.config.volume_control { self.renderer.volume(&self.agent).ok() } else { None };
+        let (v, m) = known.or_else(asked).unwrap_or((100, false));
         self.state.lock().unwrap().volume = Some((v, m));
         json!({"volume": v, "muted": m})
     }
@@ -656,7 +667,7 @@ impl Ctx {
             }
         }
         // the volume, changed on the renderer's remote control
-        if before.status == status::PLAYING && (now.position as u64) % 5 == 0 {
+        if self.opts.config.volume_control && before.status == status::PLAYING && (now.position as u64) % 5 == 0 {
             if let Ok(v) = self.renderer.volume(&self.agent) {
                 let changed = self.state.lock().unwrap().volume.is_some_and(|old| old != v);
                 self.state.lock().unwrap().volume = Some(v);

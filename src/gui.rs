@@ -1120,7 +1120,7 @@ impl MainWindow {
                 .spacing(8.0)
                 .children((
                     strip(grid(rows, service_rows), None),
-                    strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), Some(if firewall_ok { blue } else { red })),
+                    strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), if firewall_ok { None } else { Some(red) }),
                 ))
                 .into()
         } else {

@@ -1277,8 +1277,8 @@ impl MainWindow {
                         TextBlock::new()
                             .grid_column(1)
                             .text(tr(
-                                "Cast Relay je dostupný v každé veřejné síti, ke které se počítač připojí. Aby byl dostupný jen ve vybraných sítích (třeba doma), zvolte na záložce „Pokročilé“ volbu „Jen zaškrtnuté sítě“.",
-                                "Cast Relay is served on every public network this computer joins. To have it served only on networks chosen (at home, say), choose “Only those ticked” on the “Advanced” tab.",
+                                "Cast Relay je dostupný v každé veřejné síti, ke které se počítač připojí. Aby byl dostupný jen ve vybraných sítích (třeba doma), zvolte na záložce „Pokročilé“ volbu „Vybrané sítě“.",
+                                "Cast Relay is served on every public network this computer joins. To have it served only on networks chosen (at home, say), choose “Chosen networks” on the “Advanced” tab.",
                             ))
                             .text_wrapping(TextWrapping::Wrap),
                     ))
@@ -1753,23 +1753,24 @@ impl MainWindow {
                 .orientation(Orientation::Horizontal)
                 .spacing(24.0)
                 .children((
+                    // "only those ticked" first: over the ticks under it
+                    RadioButton::new()
+                        .group_name("networks")
+                        .min_width(0.0)
+                        .is_checked(self.config.allowed_networks.is_some())
+                        .content(tr("Vybrané sítě", "Chosen networks"))
+                        .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::NetworkMode(Some(1)) } else { Msg::NetworkMode(None) })),
                     RadioButton::new()
                         .group_name("networks")
                         .min_width(0.0)
                         .is_checked(self.config.allowed_networks.is_none())
                         .content(tr("Všechny sítě", "All networks"))
                         .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::NetworkMode(Some(0)) } else { Msg::NetworkMode(None) })),
-                    RadioButton::new()
-                        .group_name("networks")
-                        .min_width(0.0)
-                        .is_checked(self.config.allowed_networks.is_some())
-                        .content(tr("Jen zaškrtnuté sítě", "Only those ticked"))
-                        .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::NetworkMode(Some(1)) } else { Msg::NetworkMode(None) })),
                 ))
                 .tip(wrap(
                     tr(
-                        "Kde je Cast Relay dostupný: jen zaškrtnuté sítě třeba doma, ne v kavárně (síť se pozná podle routeru). Jinde se neohlásí a nic nepřijme. Sítě bez routeru (VPN) platí vždy. Vždy jen z místní sítě, ne z internetu.",
-                        "Where Cast Relay is served: only the networks ticked, at home, say, not in a café (a network is told by its router). Elsewhere it doesn't announce itself nor take anything. Networks without a router (VPNs) always count. Always from the local network only, not the internet.",
+                        "Kde je Cast Relay dostupný: ve vybraných sítích třeba doma, ne v kavárně (síť se pozná podle routeru). Jinde se neohlásí a nic nepřijme. Sítě bez routeru (VPN) platí vždy. Vždy jen z místní sítě, ne z internetu.",
+                        "Where Cast Relay is served: on the networks chosen, at home, say, not in a café (a network is told by its router). Elsewhere it doesn't announce itself nor take anything. Networks without a router (VPNs) always count. Always from the local network only, not the internet.",
                     ),
                     50,
                 ))

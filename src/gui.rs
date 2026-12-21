@@ -1254,15 +1254,23 @@ impl MainWindow {
         }
         // on a public network, Cast Relay served on all: how to keep it to
         // this one (installing there does so by default)
-        if current & service::PUBLIC != 0 && self.config.allowed_networks.is_none() {
+        if current & service::PUBLIC != 0 && picked & service::PUBLIC != 0 && self.config.allowed_networks.is_none() {
+            // a warning, orange: it may be wanted, but served on any
+            // public network is risky
             parts.push(
-                TextBlock::new()
-                    .text(tr(
-                        "Aby byl Cast Relay dostupný jen v této síti, zvolte na záložce Pokročilé: Jen zaškrtnuté sítě.",
-                        "To have Cast Relay served only on this network, choose on the Advanced tab: Only those ticked.",
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR])
+                    .column_spacing(10.0)
+                    .children((
+                        FontIcon::new().glyph("\u{E7BA}").font_size(16.0).foreground(Color::rgb(0xD2, 0x92, 0x00)).vertical_alignment(VerticalAlignment::Top).margin(Thickness::new(0.0, 2.0, 0.0, 0.0)),
+                        TextBlock::new()
+                            .grid_column(1)
+                            .text(tr(
+                                "Cast Relay je dostupný v každé veřejné síti, ke které se počítač připojí. Aby byl dostupný jen ve vybraných sítích (třeba doma), zvolte na záložce „Pokročilé“ volbu „Jen zaškrtnuté sítě“.",
+                                "Cast Relay is served on every public network this computer joins. To have it served only on networks chosen (at home, say), choose “Only those ticked” on the “Advanced” tab.",
+                            ))
+                            .text_wrapping(TextWrapping::Wrap),
                     ))
-                    .text_wrapping(TextWrapping::Wrap)
-                    .opacity(0.8)
                     .into(),
             );
         }

@@ -9,12 +9,16 @@ use std::time::Instant;
 use anyhow::Context;
 use tiny_http::{Header, Method, Response, Server};
 
+use crate::dial::Dial;
 use crate::stream::{self, Item, RangeReader};
 
-/// The server, and the item it serves at /stream.ts.
+/// The server: the item it serves at /stream/<n>.ts (n counts the items,
+/// so that a renderer sees a new URL for each), and the DIAL screen at
+/// /dial when there is one.
 pub struct StreamServer {
     pub port: u16,
     item: Arc<Mutex<Option<Item>>>,
+    count: Mutex<u64>,
 }
 
 fn header(k: &str, v: &str) -> Header {
@@ -23,23 +27,34 @@ fn header(k: &str, v: &str) -> Header {
 
 impl StreamServer {
     /// Listens on `port` (0: any) of every interface.
-    pub fn start(port: u16, ffmpeg: String) -> anyhow::Result<StreamServer> {
+    pub fn start(port: u16, ffmpeg: String, dial: Option<Arc<Dial>>) -> anyhow::Result<StreamServer> {
         let server = Server::http(("0.0.0.0", port)).map_err(|e| anyhow::anyhow!("listening on port {port}: {e}"))?;
         let port = server.server_addr().to_ip().context("an IP address")?.port();
         let item: Arc<Mutex<Option<Item>>> = Arc::default();
         let it = item.clone();
         thread::spawn(move || {
             for req in server.incoming_requests() {
+                if req.url().starts_with("/dial") {
+                    if let Some(d) = dial.clone() {
+                        thread::spawn(move || d.handle(req));
+                        continue;
+                    }
+                }
                 let item = it.lock().unwrap().clone();
                 let ffmpeg = ffmpeg.clone();
                 thread::spawn(move || serve(req, item, &ffmpeg));
             }
         });
-        Ok(StreamServer { port, item })
+        Ok(StreamServer { port, item, count: Mutex::new(0) })
     }
 
     pub fn set(&self, item: Item) {
         *self.item.lock().unwrap() = Some(item);
+        *self.count.lock().unwrap() += 1;
+    }
+
+    pub fn clear(&self) {
+        *self.item.lock().unwrap() = None;
     }
 
     /// The URL of the stream for a renderer at `renderer`: by the address
@@ -47,14 +62,14 @@ impl StreamServer {
     pub fn url_for(&self, renderer: IpAddr) -> anyhow::Result<String> {
         let s = UdpSocket::bind(("0.0.0.0", 0))?;
         s.connect((renderer, 1900))?;
-        Ok(format!("http://{}:{}/stream.ts", s.local_addr()?.ip(), self.port))
+        Ok(format!("http://{}:{}/stream/{}.ts", s.local_addr()?.ip(), self.port, self.count.lock().unwrap()))
     }
 }
 
 fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
     let remote = req.remote_addr().map(|a| a.to_string()).unwrap_or_default();
     let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
-    let Some(item) = item.filter(|_| req.url().starts_with("/stream.ts")) else {
+    let Some(item) = item.filter(|_| req.url().starts_with("/stream")) else {
         let _ = req.respond(Response::empty(404));
         return;
     };

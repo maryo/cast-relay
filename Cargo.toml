@@ -10,6 +10,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 quick-xml = "0.37"
 serde_json = "1"
+socket2 = "0.5"
 tiny_http = "0.12"
 ureq = "2"
 

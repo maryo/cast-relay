@@ -1,7 +1,10 @@
 //! castrelay: plays casts on a DLNA TV.
 
 mod cache;
+mod dial;
 mod didl;
+mod lounge;
+mod receiver;
 mod renderer;
 mod server;
 mod soap;
@@ -56,6 +59,22 @@ enum Command {
         ffmpeg: String,
         /// The video's URL, or a YouTube video ID.
         video: String,
+    },
+    /// Be a YouTube screen phones cast to, playing on the renderer.
+    Receive {
+        #[arg(short, long)]
+        renderer: String,
+        /// The name phones show.
+        #[arg(short, long, default_value = "castrelay")]
+        name: String,
+        /// The highest video height to take.
+        #[arg(long, default_value_t = 1080)]
+        max_height: u32,
+        /// The HTTP port (DIAL and the stream).
+        #[arg(long, default_value_t = 18100)]
+        port: u16,
+        #[arg(long, default_value = "ffmpeg")]
+        ffmpeg: String,
     },
     /// Serve a video's stream without playing it anywhere (for testing).
     Serve {
@@ -129,7 +148,7 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
     if let Some(a) = &item.choice.audio {
         item.local_audio = cache::start(a, &dir);
     }
-    let server = server::StreamServer::start(port, ffmpeg)?;
+    let server = server::StreamServer::start(port, ffmpeg, None)?;
     let ip = r.ip().context("the renderer's address")?;
     let stream_url = server.url_for(ip)?;
     let title = item.choice.title.clone();
@@ -180,6 +199,10 @@ fn main() -> anyhow::Result<()> {
             println!("playing on {r}");
         }
         Command::Cast { renderer, max_height, port, ffmpeg, video } => cast(&agent, &renderer, max_height, port, ffmpeg, &video)?,
+        Command::Receive { renderer, name, max_height, port, ffmpeg } => {
+            let r = renderer::find(&agent, &renderer)?;
+            receiver::run(r, receiver::Options { name, port, ffmpeg, max_height })?
+        }
         Command::Serve { max_height, port, ffmpeg, video } => {
             let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, max_height)?;
             let mut item = stream::Item::new(choice);
@@ -190,8 +213,8 @@ fn main() -> anyhow::Result<()> {
             if let Some(a) = &item.choice.audio {
                 item.local_audio = cache::start(a, &dir);
             }
-            let server = server::StreamServer::start(port, ffmpeg)?;
-            eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
+            let server = server::StreamServer::start(port, ffmpeg, None)?;
+            eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
             server.set(item);
             loop {
                 std::thread::park();

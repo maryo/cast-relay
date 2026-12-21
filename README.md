@@ -1,0 +1,126 @@
+# Cast Relay
+
+Cast YouTube to a TV that can't take casts: Cast Relay shows up in the
+YouTube app as a screen to cast to, and plays what is cast on a DLNA TV
+on the same network, converted to what the TV plays (H.264, AC-3).
+
+Made for an older Samsung TV (UE55H6200, 2014) whose YouTube app no longer
+works, but any DLNA renderer will do.
+
+![The Cast Relay window](docs/window.png)
+
+## What it does
+
+- **A screen to cast to.** Phones on the network see *"&lt;the TV's
+  name&gt; (Cast Relay)"* in the cast list; playing, pausing and seeking
+  are done from the phone, as with a TV that casts.
+- **Plays on the TV.** The video is fetched with yt-dlp and converted live
+  by FFmpeg to H.264 and AC-3, scaled to the TV's resolution, and served to
+  the TV over DLNA.
+- **Audio tracks and subtitles.** The languages chosen are put in as
+  tracks the TV can switch between (Matroska), the original audio first if
+  wished; subtitles as tracks too, or burned into the picture for a TV that
+  doesn't show them. YouTube's automatic subtitles too, if wished.
+- **Seeking.** Matroska with its index (Cues) made up front, so the TV can
+  seek in a video that is still being converted.
+- **A Windows service.** It runs in the background, started with the
+  computer; the window sets it up and shows its state, its settings and
+  its log.
+
+## Requirements
+
+- Windows 10 or 11 (the window: the Windows App Runtime, WinUI 3).
+  Linux: the command line only, so far.
+- **FFmpeg** and **yt-dlp**. The window downloads both when they are
+  missing (into the `FFmpeg` and `yt-dlp` folders beside Cast Relay), or
+  they can be put there by hand. Cast Relay keeps yt-dlp up to date itself
+  (daily, and when it fails), as YouTube changes often.
+- A TV (or any DLNA renderer) on the same network.
+
+## Installing
+
+1. Put `cast-relay.exe` in a folder of its own that you can write to (say
+   `C:\Apps\Cast Relay`; not in your user profile, which the service
+   can't read; in `Program Files` the window can't download FFmpeg and
+   yt-dlp beside it) and open it.
+2. **Install** the service. Windows asks to run it as an administrator.
+3. Let Cast Relay through the **firewall** when it says it is blocked.
+4. Pick the **device** (the TV) and save.
+
+The phone then lists *"&lt;the TV's name&gt; (Cast Relay)"* when casting.
+
+The service runs as Local Service. Its settings and log are in
+`%ProgramData%\cast-relay`; it may write in the `yt-dlp` folder beside the
+program alone (to update yt-dlp).
+
+### The firewall and networks
+
+Cast Relay is let through the firewall on private networks, and on public
+networks as well when the computer is on one (Windows 11 makes even home
+networks public by default). It is always reachable from the local network
+only, never from the internet.
+
+On a laptop that joins other networks (a café), **Advanced → Networks
+served → Chosen networks** keeps Cast Relay to the networks ticked (by
+their router), say at home.
+
+## Settings
+
+**Playing**
+
+| Setting | |
+| --- | --- |
+| Device | The TV to play on. |
+| Name in apps | The name the phones show; by default the device's with *(Cast Relay)*. |
+| Device resolution | The picture is scaled to fit it (never enlarged). |
+| Highest quality downloaded | The quality fetched from YouTube. |
+| The original audio first | The video's own audio as the first track. |
+| More audio tracks, Subtitles | Languages to put in as tracks, in the order given (drag to reorder). |
+| YouTube's automatic subtitles | When a chosen language has no subtitles of the video's own (recognized speech, often wrong). |
+| Burn the subtitles into the picture | For a TV that doesn't show subtitle tracks. |
+| Format | Matroska (tracks to switch between, seeking) or MPEG-TS (for a TV that can't play Matroska). |
+
+**Advanced**
+
+| Setting | |
+| --- | --- |
+| Language | The window's: as Windows is set, Czech, or English. |
+| Port | The port the TV and the phones reach Cast Relay on. |
+| FFmpeg path | Empty: the one in the `FFmpeg` folder, else the one on the PATH. `ffmpeg`: the PATH's alone. |
+| Log level | Errors only, normal, or detailed. |
+| Networks served | All networks, or the chosen ones alone. |
+
+## Command line
+
+`cast-relay.exe` without arguments opens the window. With them:
+
+```
+cast-relay devices                     # the TVs on the network
+cast-relay receive                     # be a screen to cast to (what the service runs)
+cast-relay cast <URL or YouTube ID>    # play a video on the TV
+cast-relay play --device <TV> <URL>    # play a URL on the TV
+cast-relay pause|resume|stop|status --device <TV>
+cast-relay seek --device <TV> <time>
+cast-relay service install|uninstall|start|stop|restart|status
+cast-relay gui                         # the window
+```
+
+`--config <file>` uses another settings file. `cast-relay help <command>`
+tells more.
+
+## Building
+
+In Docker, for Windows (cross-compiled) or Linux:
+
+```
+build/build.sh windows
+build/build.sh linux
+build/build.sh test
+```
+
+## Licence
+
+GPL-3.0-or-later. The service wrapper bundled into the Windows build is
+[WinSW](https://github.com/winsw/winsw) (MIT, see `licenses/WinSW.txt`).
+FFmpeg and yt-dlp are not bundled; they are downloaded from their own
+releases (FFmpeg: BtbN's builds, linked from ffmpeg.org).

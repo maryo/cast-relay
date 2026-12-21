@@ -1241,25 +1241,21 @@ impl MainWindow {
                 Some(Err(_)) => false,
                 Some(Ok(fw)) => fw.lets_in(),
             };
-            StackPanel::new()
-                .spacing(8.0)
-                .children((
-                    strip(grid(rows, service_rows), None),
-                    strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), if firewall_ok { None } else { Some(red) }),
-                    // no ffmpeg: nothing plays; downloaded or picked here
-                    // as high with the bar as with the buttons; white while
-                    // being put right
-                    match self.ffmpeg_strip(context) {
-                        Some(cells) => strip(grid(cells, vec![GridLength::Auto]).min_height(32.0), if self.ffmpeg_download.is_some() { None } else { Some(red) }).into(),
-                        None => View::from(Border::new()),
-                    },
-                    // no yt-dlp: nothing found on YouTube; downloaded here
-                    match self.ytdlp_strip(context) {
-                        Some(cells) => strip(grid(cells, vec![GridLength::Auto]).min_height(32.0), if self.ytdlp_download.is_some() { None } else { Some(red) }).into(),
-                        None => View::from(Border::new()),
-                    },
-                ))
-                .into()
+            // the strips there are: an empty one would still be spaced
+            let mut strips: Vec<View> = vec![
+                strip(grid(rows, service_rows), None).into(),
+                strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), if firewall_ok { None } else { Some(red) }).into(),
+            ];
+            // no ffmpeg: nothing plays; downloaded or picked here, as high
+            // with the bar as with the buttons; white while being put right
+            if let Some(cells) = self.ffmpeg_strip(context) {
+                strips.push(strip(grid(cells, vec![GridLength::Auto]).min_height(32.0), if self.ffmpeg_download.is_some() { None } else { Some(red) }).into());
+            }
+            // no yt-dlp: nothing found on YouTube; downloaded here
+            if let Some(cells) = self.ytdlp_strip(context) {
+                strips.push(strip(grid(cells, vec![GridLength::Auto]).min_height(32.0), if self.ytdlp_download.is_some() { None } else { Some(red) }).into());
+            }
+            StackPanel::new().spacing(8.0).children(strips).into()
         };
         Border::new()
             .content(view)

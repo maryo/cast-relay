@@ -40,8 +40,9 @@ struct Cli {
     /// (%APPDATA%\\cast-relay\\config.json).
     #[arg(long, global = true)]
     config: Option<std::path::PathBuf>,
+    /// None: the window on Windows (a double click), else the help.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(clap::Args, Clone)]
@@ -315,9 +316,18 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
-    match cli.command {
+    let command = match cli.command.take() {
+        Some(c) => c,
+        None if cfg!(windows) => Command::Gui,
+        None => {
+            use clap::CommandFactory;
+            Cli::command().print_help()?;
+            return Ok(());
+        }
+    };
+    match command {
         Command::Devices => {
             for l in renderer::search(None, Duration::from_secs(3))? {
                 match Renderer::fetch(&agent, &l) {

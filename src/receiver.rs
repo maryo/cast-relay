@@ -404,8 +404,14 @@ impl Ctx {
         let url = ytdlp::video_url(video_id);
         let choice = ytdlp::choose(&ytdlp::info(&url)?, self.opts.source_height.max(self.opts.max_height))?;
         eprintln!(
-            "{}: video {} ({} {}p{}), {:.0} s",
-            choice.title, choice.video.format_id, choice.video.vcodec, choice.video.height, choice.video.fps, choice.duration
+            "{}: video {} ({} {}p{}), audio {}, {:.0} s",
+            choice.title,
+            choice.video.format_id,
+            choice.video.vcodec,
+            choice.video.height,
+            choice.video.fps,
+            choice.audio.as_ref().map(|a| a.format_id.as_str()).unwrap_or("in the video"),
+            choice.duration
         );
         let duration = choice.duration;
         let title = choice.title.clone();

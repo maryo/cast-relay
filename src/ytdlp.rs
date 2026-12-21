@@ -22,6 +22,10 @@ pub struct Stream {
     pub kbps: f64,
     /// yt-dlp's protocol: "https", "m3u8_native" (HLS), ...
     pub protocol: String,
+    /// Whether it is the original audio track: YouTube adds automatically
+    /// dubbed ones (format_note "... dubbed-auto", a lower
+    /// language_preference) to many videos.
+    pub original: bool,
 }
 
 impl Stream {
@@ -69,6 +73,12 @@ fn stream(f: &Value) -> Option<Stream> {
         fps: n("fps"),
         kbps: if n("tbr") > 0.0 { n("tbr") } else { n("vbr") + n("abr") },
         protocol: s("protocol"),
+        original: {
+            let note = s("format_note").to_lowercase();
+            f.get("language_preference").and_then(Value::as_i64).is_some_and(|p| p >= 10)
+                || note.contains("original")
+                || (!note.contains("dubbed") && f.get("language_preference").and_then(Value::as_i64).unwrap_or(0) >= 0)
+        },
     })
 }
 
@@ -132,7 +142,12 @@ pub fn choose(info: &Value, max_height: u32) -> anyhow::Result<Choice> {
     let video = best(&video_only, |_| true, quality);
     // AAC (HLS audio is AAC) first, a DRC (dynamic range compressed)
     // variant only when it is the only one; HLS's "high" over "low"
-    let akey = |s: &Stream| (s.kbps as u64, s.format_id.clone());
+    // the original track first; then the bitrate, or for HLS (no bitrate
+    // given) its format number (234 "high" over 233 "low")
+    let akey = |s: &Stream| {
+        let base: u32 = s.format_id.split('-').next().and_then(|b| b.parse().ok()).unwrap_or(0);
+        (s.original, s.kbps as u64, base)
+    };
     let aac = |s: &Stream| s.acodec.starts_with("mp4a") || s.is_hls();
     let audio = best(&audio_only_, |s| aac(s) && !s.format_id.contains("drc"), akey)
         .or_else(|| best(&audio_only_, |s| !s.format_id.contains("drc"), akey))
@@ -213,6 +228,18 @@ mod tests {
         let c = choose(&bbb(), 1440).unwrap();
         assert_eq!(c.video.height, 1440);
         assert_eq!(c.video.format_id, "623"); // VP9 HLS
+    }
+
+    #[test]
+    fn original_audio_not_a_dub() {
+        let info = serde_json::json!({"title": "t", "duration": 10.0, "formats": [
+            {"format_id": "620", "vcodec": "vp09.00.50.08", "acodec": "none", "height": 1440, "protocol": "m3u8_native", "url": "v"},
+            {"format_id": "234-9", "vcodec": "none", "acodec": null, "language": "ja", "format_note": "日本語 - dubbed-auto", "protocol": "m3u8_native", "url": "ja"},
+            {"format_id": "233-17", "vcodec": "none", "acodec": null, "language": "en-US", "language_preference": 10, "format_note": "American English - original (original)", "protocol": "m3u8_native", "url": "en-low"},
+            {"format_id": "234-17", "vcodec": "none", "acodec": null, "language": "en-US", "language_preference": 10, "format_note": "American English - original (original)", "protocol": "m3u8_native", "url": "en"},
+        ]});
+        let c = choose(&info, 1440).unwrap();
+        assert_eq!(c.audio.unwrap().format_id, "234-17");
     }
 
     #[test]

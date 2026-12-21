@@ -133,7 +133,7 @@ pub fn prepare(s: &Stream, dir: &Path, local: &Local) {
     let r = fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| crate::hls::start(s, dir));
     match r {
         Ok(c) => *local.hls.lock().unwrap() = Some(c),
-        Err(e) => crate::info!("{}: {e:#}; it plays from its server", s.format_id),
+        Err(e) => crate::error!("{}: {e:#}; it plays from its server", s.format_id),
     }
 }
 
@@ -154,7 +154,7 @@ pub fn start(s: &Stream, dir: &Path, local: &Local) {
     let dir = dir.to_path_buf();
     thread::spawn(move || {
         if let Err(e) = fs::create_dir_all(&dir) {
-            crate::info!("downloading {}: {e}", s.format_id);
+            crate::error!("downloading {}: {e}", s.format_id);
             return;
         }
         let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();
@@ -165,7 +165,7 @@ pub fn start(s: &Stream, dir: &Path, local: &Local) {
                 crate::info!("downloaded {} ({mb:.0} MB in {:.0} s), seeks read it from the disk now", s.format_id, begun.elapsed().as_secs_f64());
                 *l.file.lock().unwrap() = Some(path);
             }
-            Err(e) => crate::info!("downloading {}: {e:#}; seeks keep reading from its server", s.format_id),
+            Err(e) => crate::error!("downloading {}: {e:#}; seeks keep reading from its server", s.format_id),
         }
     });
 }

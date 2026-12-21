@@ -30,7 +30,7 @@ use clap::{Parser, Subcommand};
 use renderer::Renderer;
 
 #[derive(Parser)]
-#[command(version, about = "Plays casts on a DLNA TV")]
+#[command(version, about = "Plays casts on a DLNA device")]
 struct Cli {
     /// config.json to use instead of the default one
     /// (%APPDATA%\\cast-relay\\config.json).
@@ -226,7 +226,7 @@ fn cast(agent: &ureq::Agent, which: &str, c: &config::Config, video: &str) -> an
         let fmt = |d: Option<Duration>| d.map(time::format_hms).unwrap_or_else(|| "?".into());
         crate::info!("{} {} / {}", t.state, fmt(p.position), fmt(p.duration));
         if !p.uri.is_empty() && p.uri != stream_url {
-            crate::info!("the renderer plays something else now");
+            crate::info!("the device plays something else now");
             break;
         }
         match t.state.as_str() {
@@ -249,8 +249,11 @@ fn config_path(given: &Option<std::path::PathBuf>) -> std::path::PathBuf {
     given.clone().unwrap_or_else(config::Config::default_path)
 }
 
+/// The config; the log's level by it.
 fn load_config(given: &Option<std::path::PathBuf>) -> anyhow::Result<config::Config> {
-    config::Config::load(&config_path(given))
+    let c = config::Config::load(&config_path(given))?;
+    log::set_level(&c.log_level);
+    Ok(c)
 }
 
 fn renderer_of(c: &config::Config) -> anyhow::Result<String> {
@@ -308,7 +311,7 @@ fn main() -> anyhow::Result<()> {
             for l in renderer::search(None, Duration::from_secs(3))? {
                 match Renderer::fetch(&agent, &l) {
                     Ok(r) => println!("{r}"),
-                    Err(e) => crate::info!("{l}: {e:#}"),
+                    Err(e) => crate::error!("{l}: {e:#}"),
                 }
             }
         }
@@ -341,7 +344,7 @@ fn main() -> anyhow::Result<()> {
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
             let name = name
                 .or_else(|| c.name.clone().filter(|n| !n.trim().is_empty()))
-                .unwrap_or_else(|| receiver::default_name(&r.friendly_name, c.max_height));
+                .unwrap_or_else(|| receiver::default_name(&r.friendly_name));
             let opts = receiver::Options {
                 name,
                 play: play.map(|p| (p, at)),

@@ -250,7 +250,7 @@ impl SegmentCache {
                 }
                 Err(e) => {
                     failures += 1;
-                    crate::info!("hls {}: segment {i}: {e:#}", s.format_id);
+                    crate::error!("hls {}: segment {i}: {e:#}", s.format_id);
                     if failures >= 5 {
                         crate::info!("hls {}: giving up downloading in the background; segments are fetched as they play", s.format_id);
                         return;

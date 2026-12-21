@@ -1,12 +1,40 @@
 //! The log: lines with the local time, on the error output (a service's
-//! log: WinSW keeps it). `debug!` lines only with CAST_RELAY_DEBUG set: what
-//! goes on all the time (searches on the network, YouTube's messages).
+//! log: WinSW keeps it), by the level (config: log_level): "error" only
+//! errors, "info" (the default) what happens too, "debug" what goes on all
+//! the time too (searches on the network, YouTube's messages).
+//! CAST_RELAY_DEBUG set makes it "debug".
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const ERROR: u8 = 0;
+const INFO: u8 = 1;
+const DEBUG: u8 = 2;
+
+static LEVEL: AtomicU8 = AtomicU8::new(INFO);
+
+/// The levels config.json takes.
+pub const LEVELS: [&str; 3] = ["error", "info", "debug"];
+
+pub fn set_level(level: &str) {
+    let debug_env = std::env::var_os("CAST_RELAY_DEBUG").is_some_and(|v| !v.is_empty() && v != "0");
+    let l = if debug_env {
+        DEBUG
+    } else {
+        match level.trim().to_ascii_lowercase().as_str() {
+            "error" => ERROR,
+            "debug" => DEBUG,
+            _ => INFO,
+        }
+    };
+    LEVEL.store(l, Ordering::Relaxed);
+}
 
 pub fn debugging() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("CAST_RELAY_DEBUG").is_some_and(|v| !v.is_empty() && v != "0"))
+    LEVEL.load(Ordering::Relaxed) >= DEBUG
+}
+
+pub fn informing() -> bool {
+    LEVEL.load(Ordering::Relaxed) >= INFO
 }
 
 /// The local time, "2026-12-21 17:30:05".
@@ -52,15 +80,25 @@ pub fn now() -> String {
     }
 }
 
-/// A line of the log.
+/// An error: always in the log.
 #[macro_export]
-macro_rules! info {
+macro_rules! error {
     ($($arg:tt)*) => {
-        eprintln!("{} {}", $crate::log::now(), format_args!($($arg)*))
+        eprintln!("{} error: {}", $crate::log::now(), format_args!($($arg)*))
     };
 }
 
-/// A line of the log only when debugging (CAST_RELAY_DEBUG).
+/// What happens: in the log unless only errors are wanted.
+#[macro_export]
+macro_rules! info {
+    ($($arg:tt)*) => {
+        if $crate::log::informing() {
+            eprintln!("{} {}", $crate::log::now(), format_args!($($arg)*))
+        }
+    };
+}
+
+/// What goes on all the time: in the log only when debugging.
 #[macro_export]
 macro_rules! debug {
     ($($arg:tt)*) => {

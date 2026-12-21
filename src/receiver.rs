@@ -82,18 +82,13 @@ pub fn caption_url(stream_url: &str, server: &StreamServer) -> Option<String> {
     Some(crate::server::subtitle_url(host, server.count()))
 }
 
-/// The name phones show by default: the renderer's, with the highest
-/// quality played after it.
-pub fn default_name(renderer: &str, max_height: u32) -> String {
-    let quality = match max_height {
-        h if h >= 2160 => "4K".to_string(),
-        h if h >= 1440 => "QHD".to_string(),
-        h if h >= 1080 => "Full HD".to_string(),
-        h if h >= 720 => "HD".to_string(),
-        h => format!("{h}p"),
-    };
-    let base = if renderer.trim().is_empty() { "Cast Relay" } else { renderer.trim() };
-    format!("{base} ({quality})")
+/// The name shown to cast to by default: the device's, "(Cast Relay)" after
+/// it (the device itself may be there too, by its own name).
+pub fn default_name(renderer: &str) -> String {
+    match renderer.trim() {
+        "" => "Cast Relay".to_string(),
+        base => format!("{base} (Cast Relay)"),
+    }
 }
 
 /// YouTube's player states, as the phones expect them.
@@ -205,7 +200,7 @@ impl Ctx {
         let m: Vec<(&str, Vec<(String, String)>)> = messages.iter().map(|(n, v)| (*n, lounge::fields(v))).collect();
         let names: Vec<&str> = messages.iter().map(|m| m.0).collect();
         if let Err(e) = self.session.lock().unwrap().send(&m) {
-            crate::info!("lounge: {e:#}");
+            crate::error!("lounge: {e:#}");
         } else {
             crate::debug!("lounge: sent {names:?}");
         }
@@ -218,12 +213,12 @@ impl Ctx {
     fn handle(&self, m: Message) {
         match m.name.as_str() {
             "noop" | "c" | "S" => {}
-            // what the phone asks for and who connects: the log's
+            // what is asked for (through YouTube) and who connects: the log's
             "setPlaylist" | "updatePlaylist" | "play" | "pause" | "seekTo" | "stopVideo" | "next" | "previous" | "setVolume"
             | "setSubtitlesTrack" | "setAudioTrack" | "setAutoplayMode" | "remoteConnected" | "remoteDisconnected" => {
                 let payload = if m.payload.is_null() { String::new() } else { m.payload.to_string() };
                 let short: String = payload.chars().take(200).collect();
-                crate::info!("phone: {} {short}{}", m.name, if short.len() < payload.len() { "…" } else { "" })
+                crate::info!("youtube: {} {short}{}", m.name, if short.len() < payload.len() { "…" } else { "" })
             }
             _ => crate::debug!("lounge: got {} {}", m.name, if m.payload.is_null() { String::new() } else { m.payload.to_string() }),
         }
@@ -346,7 +341,7 @@ impl Ctx {
                 let fields = next.map(|id| json!({"videoId": id})).unwrap_or(json!({}));
                 self.send(vec![("autoplayUpNext", fields)]);
             }
-            Err(e) => crate::info!("autoplay: {e:#}"),
+            Err(e) => crate::error!("autoplay: {e:#}"),
         }
     }
 
@@ -487,7 +482,7 @@ impl Ctx {
         let list = self.state.lock().unwrap().list_id.clone();
         let index = index.map(|i| i.to_string()).unwrap_or_default();
         if let Err(e) = self.play(video_id, &list, &index, at) {
-            crate::info!("playing {video_id}: {e:#}");
+            crate::error!("playing {video_id}: {e:#}");
             self.set_status(status::STOPPED);
         }
         self.send(vec![("onHasPreviousNextChanged", self.nav())]);
@@ -495,7 +490,7 @@ impl Ctx {
 
     fn act(&self, f: impl Fn(&Renderer, &ureq::Agent) -> anyhow::Result<()>) {
         if let Err(e) = f(&self.renderer, &self.agent) {
-            crate::info!("renderer: {e:#}");
+            crate::error!("device: {e:#}");
         }
     }
 
@@ -551,7 +546,7 @@ impl Ctx {
             }
         }
         let caption = caption_url(&stream_url, &self.server);
-        crate::info!("subtitles for the renderer: {}", caption.as_deref().unwrap_or("none"));
+        crate::info!("subtitles for the device: {}", caption.as_deref().unwrap_or("none"));
         let meta = crate::didl::video_item(&title, &stream_url, item.mime().0, item.mime().1, Some(duration), Some(size), caption.as_deref());
         self.renderer.set_uri(&self.agent, &stream_url, &meta).context("SetAVTransportURI")?;
         self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);
@@ -592,7 +587,7 @@ impl Ctx {
             return;
         };
         if !pos.uri.is_empty() && pos.uri != before.stream_url {
-            crate::info!("the renderer plays something else now");
+            crate::info!("the device plays something else now");
             self.set_status(status::STOPPED);
             self.finish();
             return;
@@ -717,8 +712,8 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
         for code in launch_rx {
             let r = s.lock().unwrap().register_pairing_code(&code);
             match r {
-                Ok(()) => crate::info!("lounge: a phone connects (pairing code registered)"),
-                Err(e) => crate::info!("lounge: {e:#}"),
+                Ok(()) => crate::info!("lounge: casting connects (pairing code registered)"),
+                Err(e) => crate::error!("lounge: {e:#}"),
             }
         }
     });
@@ -739,11 +734,11 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
                     s2.lock().unwrap().note(std::slice::from_ref(&m));
                     let _ = tx.send(m);
                 }) {
-                    crate::info!("lounge: the channel: {e:#}");
+                    crate::error!("lounge: the channel: {e:#}");
                 }
             }
             Err(e) => {
-                crate::info!("lounge: {e:#}; a new session");
+                crate::error!("lounge: {e:#}; a new session");
                 thread::sleep(Duration::from_secs(2));
                 let begun = s.lock().unwrap().begin();
                 match begun {
@@ -753,7 +748,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
                         }
                     }
                     Err(e) => {
-                        crate::info!("lounge: {e:#}");
+                        crate::error!("lounge: {e:#}");
                         thread::sleep(Duration::from_secs(10));
                     }
                 }
@@ -764,7 +759,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
     if let Some((video, at)) = ctx.opts.play.clone() {
         let id = ytdlp::video_id(&video);
         if let Err(e) = ctx.play(&id, "", "", at) {
-            crate::info!("playing {video}: {e:#}");
+            crate::error!("playing {video}: {e:#}");
         }
     }
 
@@ -790,8 +785,7 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(default_name("[TV]Samsung LED55", 1080), "[TV]Samsung LED55 (Full HD)");
-        assert_eq!(default_name("Living room", 720), "Living room (HD)");
-        assert_eq!(default_name("", 480), "Cast Relay (480p)");
+        assert_eq!(default_name("[TV]Samsung LED55"), "[TV]Samsung LED55 (Cast Relay)");
+        assert_eq!(default_name(" "), "Cast Relay");
     }
 }

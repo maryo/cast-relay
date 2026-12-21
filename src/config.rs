@@ -56,6 +56,9 @@ pub struct Config {
     pub port: u16,
     /// ffmpeg to run.
     pub ffmpeg: String,
+    /// What the log has: "error", "info" (what happens) or "debug" (what
+    /// goes on all the time too).
+    pub log_level: String,
 }
 
 impl Default for Config {
@@ -74,6 +77,7 @@ impl Default for Config {
             burn_in_text_size: 0.0,
             port: 18100,
             ffmpeg: "ffmpeg".into(),
+            log_level: "info".into(),
         }
     }
 }
@@ -115,7 +119,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let c = Config::default();
                 if let Err(e) = c.save(path) {
-                    crate::info!("{e:#}");
+                    crate::error!("{e:#}");
                 }
                 Ok(c)
             }

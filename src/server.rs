@@ -148,7 +148,7 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
             let _ = req.respond(r);
         }
         Err(e) => {
-            crate::info!("hls {kind} {rest}: {e:#}");
+            crate::error!("hls {kind} {rest}: {e:#}");
             let _ = req.respond(Response::empty(502));
         }
     }
@@ -231,7 +231,7 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
                 let _ = req.respond(r);
             }
             Err(e) => {
-                crate::info!("the end: {e}");
+                crate::error!("the end: {e}");
                 let _ = req.respond(Response::empty(500));
             }
         }
@@ -245,7 +245,7 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
     let reader = match item.open(ffmpeg, start, length) {
         Ok(r) => r,
         Err(e) => {
-            crate::info!("starting ffmpeg: {e}");
+            crate::error!("starting ffmpeg: {e}");
             let _ = req.respond(Response::empty(500));
             return;
         }

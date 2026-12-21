@@ -156,6 +156,7 @@ enum Msg {
     BurnIn(bool),
     Port(String),
     Ffmpeg(String),
+    LogLevel(Option<usize>),
     Save,
     Saved(Result<(), String>),
     CloseError,
@@ -233,7 +234,7 @@ impl MainWindow {
     }
 
     fn search(&mut self, context: &ComponentContext<Self>) {
-        // the set TV asked directly too: a search to all may go out on
+        // the set device asked directly too: a search to all may go out on
         // another network (a VPN's)
         let set: Option<std::net::IpAddr> = self.config.device.trim().parse().ok();
         self.search_task = Some(context.spawn_background(move |_| {
@@ -399,6 +400,11 @@ impl Component for MainWindow {
             Msg::BurnIn(v) => self.config.burn_in_subtitles = v,
             Msg::Port(p) => self.port = p,
             Msg::Ffmpeg(f) => self.config.ffmpeg = f,
+            Msg::LogLevel(i) => {
+                if let Some(l) = i.and_then(|i| crate::log::LEVELS.get(i)) {
+                    self.config.log_level = l.to_string();
+                }
+            }
             Msg::Save => {
                 let Some(c) = self.edited() else { return };
                 let path = self.path.clone();
@@ -482,7 +488,7 @@ impl MainWindow {
                 }
                 .to_string(),
             ),
-            (None, Some(State::Running)) => ("\u{E73E}", tr("Služba běží: Cast Relay přijímá casty z telefonů.", "The service is running: Cast Relay receives casts from phones.").into()),
+            (None, Some(State::Running)) => ("\u{E73E}", tr("Služba běží: Cast Relay přijímá casty.", "The service is running: Cast Relay receives casts.").into()),
             (None, Some(State::Stopped)) => ("\u{E769}", tr("Služba je zastavená.", "The service is stopped.").into()),
             (None, Some(State::Starting)) => ("", tr("Služba se spouští…", "The service is starting…").into()),
             (None, Some(State::Stopping)) => ("", tr("Služba se zastavuje…", "The service is stopping…").into()),
@@ -562,7 +568,7 @@ impl MainWindow {
         let (src_items, src_sel) = height_items(self.config.source_height);
         let searching = self.search_task.is_some();
         let rows: Vec<View> = vec![
-            heading(tr("Televize", "TV"), 0),
+            heading(tr("Zařízení", "Device"), 0),
             Grid::new()
                 .grid_row(0)
                 .grid_column(1)
@@ -573,12 +579,12 @@ impl MainWindow {
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .items_source(device_items)
                         .selected_index(device_selected)
-                        .placeholder_text(if searching { tr("Hledám televize…", "Looking for TVs…") } else { tr("Žádná nenalezena", "None found") })
+                        .placeholder_text(if searching { tr("Hledám zařízení…", "Looking for devices…") } else { tr("Žádné nenalezeno", "None found") })
                         .on_selection_changed(context.callback(Msg::Device))
                         .tip(wrap(
                             tr(
-                                "Televize (DLNA přehrávač), na které se casty přehrávají. Musí být zapnutá, aby se našla.",
-                                "The TV (a DLNA renderer) casts play on. It must be on to be found.",
+                                "Zařízení (DLNA přehrávač, třeba televize), na kterém se casty přehrávají. Musí být zapnuté, aby se našlo.",
+                                "The device (a DLNA renderer, a TV for example) casts play on. It must be on to be found.",
                             ),
                             50,
                         )),
@@ -589,17 +595,17 @@ impl MainWindow {
                         .on_click(context.callback(|()| Msg::Search)),
                 ))
                 .into(),
-            heading(tr("Jméno v telefonu", "Name on phones"), 1),
+            heading(tr("Název", "Name"), 1),
             TextBox::new()
                 .grid_row(1)
                 .grid_column(1)
                 .text(self.config.name.clone().unwrap_or_default())
-                .placeholder_text(tr("Podle televize, např. [TV]Samsung LED55 (Full HD)", "The TV's, e.g. [TV]Samsung LED55 (Full HD)"))
+                .placeholder_text(tr("Podle zařízení, např. [TV]Samsung LED55 (Cast Relay)", "The device's, e.g. [TV]Samsung LED55 (Cast Relay)"))
                 .on_text_changed(context.callback(|t: Rc<str>| Msg::Name(t.to_string())))
                 .tip(wrap(
                     tr(
-                        "Jak se Cast Relay ukáže v aplikaci YouTube. Prázdné: jméno televize a kvalita.",
-                        "How Cast Relay shows in the YouTube app. Empty: the TV's name and the quality.",
+                        "Jak se Cast Relay ukáže v seznamu zařízení, když castujete (třeba v aplikaci YouTube). Prázdné: název zařízení a za ním (Cast Relay).",
+                        "How Cast Relay shows in the list of devices to cast to (in the YouTube app, for example). Empty: the device's name, (Cast Relay) after it.",
                     ),
                     50,
                 ))
@@ -611,7 +617,7 @@ impl MainWindow {
                 .items_source(max_items)
                 .selected_index(max_sel)
                 .on_selection_changed(context.callback(Msg::MaxHeight))
-                .tip(wrap(tr("Rozlišení videa pro televizi; vyšší se zmenší.", "The video's resolution for the TV; higher ones are scaled down."), 50))
+                .tip(wrap(tr("Rozlišení videa pro zařízení; vyšší se zmenší.", "The video's resolution for the device; higher ones are scaled down."), 50))
                 .into(),
             heading(tr("Nejvyšší zdroj", "Highest source"), 3),
             ComboBox::new()
@@ -637,8 +643,8 @@ impl MainWindow {
                 .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::OriginalAudio(v.unwrap_or(false))))
                 .tip(wrap(
                     tr(
-                        "YouTube přidává k mnoha videím automatický dabing. Zaškrtnuté: hraje původní zvuk, dabing jde přepnout na televizi.",
-                        "YouTube adds automatic dubs to many videos. Checked: the original audio plays, dubs can be switched to on the TV.",
+                        "YouTube přidává k mnoha videím automatický dabing. Zaškrtnuté: hraje původní zvuk, dabing jde přepnout na zařízení.",
+                        "YouTube adds automatic dubs to many videos. Checked: the original audio plays, dubs can be switched to on the device.",
                     ),
                     50,
                 ))
@@ -652,8 +658,8 @@ impl MainWindow {
                 .on_text_changed(context.callback(|t: Rc<str>| Msg::AudioLanguages(t.to_string())))
                 .tip(wrap(
                     tr(
-                        "Jazyky zvukových stop, které se přidají, když je video má (kódy jako cs, en). Na televizi se přepínají ovladačem.",
-                        "Languages of audio tracks added when the video has them (codes such as cs, en). They are switched on the TV's remote.",
+                        "Jazyky zvukových stop, které se přidají, když je video má (kódy jako cs, en). Přepínají se na zařízení.",
+                        "Languages of audio tracks added when the video has them (codes such as cs, en). They are switched on the device.",
                     ),
                     50,
                 ))
@@ -667,8 +673,8 @@ impl MainWindow {
                 .on_text_changed(context.callback(|t: Rc<str>| Msg::SubtitleLanguages(t.to_string())))
                 .tip(wrap(
                     tr(
-                        "Jazyky titulků v pořadí, jak je chcete (kódy jako cs, en). Prázdné: žádné. Volba v telefonu má přednost.",
-                        "Subtitle languages in the order wanted (codes such as cs, en). Empty: none. The phone's choice comes first.",
+                        "Jazyky titulků v pořadí, jak je chcete (kódy jako cs, en). Prázdné: žádné. Titulky vybrané při castování mají přednost.",
+                        "Subtitle languages in the order wanted (codes such as cs, en). Empty: none. Subtitles chosen when casting come first.",
                     ),
                     50,
                 ))
@@ -692,15 +698,15 @@ impl MainWindow {
                 .grid_row(8)
                 .grid_column(1)
                 .items_source(vec![
-                    tr("Matroska (titulky a zvuk se přepínají na televizi)", "Matroska (subtitles and audio switched on the TV)").to_string(),
+                    tr("Matroska (titulky a zvuk se přepínají na zařízení)", "Matroska (subtitles and audio switched on the device)").to_string(),
                     "MPEG-TS".to_string(),
                 ])
                 .selected_index(CONTAINERS.iter().position(|c| *c == self.config.container))
                 .on_selection_changed(context.callback(Msg::Container))
                 .tip(wrap(
                     tr(
-                        "Matroska nese titulky v sobě, takže je televize umí zapnout, vypnout a přepnout ovladačem. MPEG-TS je pro televize, které Matrosku nepřehrají.",
-                        "Matroska carries the subtitles in it, so the TV switches them on, off and between languages on its remote. MPEG-TS is for TVs that don't play Matroska.",
+                        "Matroska nese titulky v sobě, takže je zařízení umí zapnout, vypnout a přepnout. MPEG-TS je pro zařízení, která Matrosku nepřehrají.",
+                        "Matroska carries the subtitles in it, so the device switches them on, off and between languages. MPEG-TS is for devices that don't play Matroska.",
                     ),
                     50,
                 ))
@@ -713,8 +719,8 @@ impl MainWindow {
                 .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::BurnIn(v.unwrap_or(false))))
                 .tip(wrap(
                     tr(
-                        "Titulky jako součást obrazu, vždy zobrazené: pro televize, které titulky neukazují. Vypnout je pak nejde.",
-                        "Subtitles as part of the picture, always shown: for TVs that show no subtitles. They can't be switched off then.",
+                        "Titulky jako součást obrazu, vždy zobrazené: pro zařízení, která titulky neukazují. Vypnout je pak nejde.",
+                        "Subtitles as part of the picture, always shown: for devices that show no subtitles. They can't be switched off then.",
                     ),
                     50,
                 ))
@@ -728,7 +734,7 @@ impl MainWindow {
                 .text(self.port.as_str())
                 .on_text_changed(context.callback(|t: Rc<str>| Msg::Port(t.to_string())))
                 .tip(wrap(
-                    tr("Port HTTP, na kterém se telefony a televize připojují (výchozí 18100).", "The HTTP port phones and the TV connect to (default 18100)."),
+                    tr("Port HTTP, který Cast Relay používá v místní síti (výchozí 18100).", "The HTTP port Cast Relay uses on the local network (default 18100)."),
                     50,
                 ))
                 .into(),
@@ -747,13 +753,32 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
+            heading(tr("Log", "Log"), 12),
+            ComboBox::new()
+                .grid_row(12)
+                .grid_column(1)
+                .items_source(vec![
+                    tr("Jen chyby", "Errors only").to_string(),
+                    tr("Běžný", "Normal").to_string(),
+                    tr("Podrobný", "Detailed").to_string(),
+                ])
+                .selected_index(crate::log::LEVELS.iter().position(|l| l.eq_ignore_ascii_case(self.config.log_level.trim())).or(Some(1)))
+                .on_selection_changed(context.callback(Msg::LogLevel))
+                .tip(wrap(
+                    tr(
+                        "Co se zapisuje do logu služby. Běžný: co se děje (castování, přehrávání, přetáčení, chyby). Podrobný: navíc hledání v síti a zprávy YouTube, pro hledání chyb.",
+                        "What the service's log has. Normal: what happens (casts, playing, seeking, errors). Detailed: searches on the network and YouTube's messages too, for finding faults.",
+                    ),
+                    50,
+                ))
+                .into(),
         ];
         ScrollViewer::new()
             .content(
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, 16.0, 0.0))
                     .columns([GridLength::Pixel(150.0), GridLength::STAR])
-                    .rows(vec![GridLength::Auto; 12])
+                    .rows(vec![GridLength::Auto; 13])
                     .column_spacing(12.0)
                     .row_spacing(10.0)
                     .children(rows),

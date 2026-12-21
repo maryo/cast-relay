@@ -209,7 +209,7 @@ mod windows_impl {
         }
         std::fs::write(wrapper(), WINSW).with_context(|| format!("cannot write {}", wrapper().display()))?;
         let xml = format!(
-            "<service>\r\n  <id>{NAME}</id>\r\n  <name>{DISPLAY}</name>\r\n  <description>Cast Relay: plays casts from phones on a DLNA TV</description>\r\n  \
+            "<service>\r\n  <id>{NAME}</id>\r\n  <name>{DISPLAY}</name>\r\n  <description>Cast Relay: plays casts on a DLNA device</description>\r\n  \
              <executable>{exe}</executable>\r\n  <arguments>receive --config {config}</arguments>\r\n  <workingdirectory>%BASE%</workingdirectory>\r\n  \
              <stoptimeout>15 sec</stoptimeout>\r\n  <logpath>%BASE%</logpath>\r\n  <logname>{NAME}</logname>\r\n  <log mode=\"roll-by-size\">\r\n    \
              <sizeThreshold>5120</sizeThreshold>\r\n    <keepFiles>2</keepFiles>\r\n  </log>\r\n</service>\r\n",
@@ -223,7 +223,7 @@ mod windows_impl {
             "sc.exe",
             &["create", NAME, "binPath=", &bin, "start=", "auto", "obj=", r"NT AUTHORITY\LocalService", "password=", "", "DisplayName=", DISPLAY],
         )?;
-        must("sc.exe", &["description", NAME, "Cast Relay: plays YouTube casts from phones on a DLNA TV."])?;
+        must("sc.exe", &["description", NAME, "Cast Relay: receives YouTube casts and plays them on a DLNA device."])?;
         must("sc.exe", &["failure", NAME, "reset=", "86400", "actions=", "restart/10000/restart/10000/restart/60000"])?;
         // the user may query, start and stop it: an ACE added before the
         // audit part of its security descriptor

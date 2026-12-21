@@ -1268,8 +1268,10 @@ impl MainWindow {
             };
             // the strips there are: an empty one would still be spaced
             let mut strips: Vec<View> = vec![
-                strip(grid(rows, service_rows), None).into(),
-                strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), if firewall_ok { None } else { Some(red) }).into(),
+                // as high as with their buttons while still finding out
+                // (nothing moves when they come)
+                strip(grid(rows, service_rows).min_height(32.0), None).into(),
+                strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]).min_height(32.0), if firewall_ok { None } else { Some(red) }).into(),
             ];
             // no ffmpeg: nothing plays; downloaded or picked here, as high
             // with the bar as with the buttons; white while being put right

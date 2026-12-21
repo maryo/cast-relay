@@ -2,8 +2,11 @@
 
 mod didl;
 mod renderer;
+mod server;
 mod soap;
+mod stream;
 mod time;
+mod ytdlp;
 
 use std::time::Duration;
 
@@ -35,6 +38,33 @@ enum Command {
         #[arg(long)]
         mime: Option<String>,
         url: String,
+    },
+    /// Play a video from YouTube or another site yt-dlp knows on a renderer,
+    /// as H.264 at up to --max-height; serves it until the renderer stops.
+    Cast {
+        #[arg(short, long)]
+        renderer: String,
+        /// The highest video height to take.
+        #[arg(long, default_value_t = 1080)]
+        max_height: u32,
+        /// The port to serve the stream on (0: any).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// ffmpeg to run.
+        #[arg(long, default_value = "ffmpeg")]
+        ffmpeg: String,
+        /// The video's URL, or a YouTube video ID.
+        video: String,
+    },
+    /// Serve a video's stream without playing it anywhere (for testing).
+    Serve {
+        #[arg(long, default_value_t = 1080)]
+        max_height: u32,
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        #[arg(long, default_value = "ffmpeg")]
+        ffmpeg: String,
+        video: String,
     },
     /// Pause a renderer.
     Pause {
@@ -72,6 +102,53 @@ fn status(agent: &ureq::Agent, r: &Renderer) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: String, video: &str) -> anyhow::Result<()> {
+    let r = renderer::find(agent, which)?;
+    let url = ytdlp::video_url(video);
+    eprintln!("resolving {url}");
+    let choice = ytdlp::choose(&ytdlp::info(&url)?, max_height)?;
+    eprintln!(
+        "{}: video {} ({} {}p{} {:.0} kbit/s){}, {:.0} s",
+        choice.title,
+        choice.video.format_id,
+        choice.video.vcodec,
+        choice.video.height,
+        choice.video.fps,
+        choice.video.kbps,
+        choice.audio.as_ref().map(|a| format!(", audio {} ({})", a.format_id, a.acodec)).unwrap_or_default(),
+        choice.duration
+    );
+    let item = stream::Item::new(choice);
+    eprintln!("stream at {:.1} Mbit/s, {} bytes", item.rate as f64 / 1e6, item.size);
+    let server = server::StreamServer::start(port, ffmpeg)?;
+    let ip = r.ip().context("the renderer's address")?;
+    let stream_url = server.url_for(ip)?;
+    let title = item.choice.title.clone();
+    server.set(item);
+    let meta = didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES);
+    r.set_uri(agent, &stream_url, &meta).context("SetAVTransportURI")?;
+    r.play(agent).context("Play")?;
+    eprintln!("playing {stream_url} on {r}");
+    // serve until the renderer stops, or plays something else
+    let mut played = false;
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let (Ok(t), Ok(p)) = (r.transport_info(agent), r.position_info(agent)) else { continue };
+        let fmt = |d: Option<Duration>| d.map(time::format_hms).unwrap_or_else(|| "?".into());
+        eprintln!("{} {} / {}", t.state, fmt(p.position), fmt(p.duration));
+        if !p.uri.is_empty() && p.uri != stream_url {
+            eprintln!("the renderer plays something else now");
+            break;
+        }
+        match t.state.as_str() {
+            "PLAYING" | "PAUSED_PLAYBACK" => played = true,
+            "STOPPED" | "NO_MEDIA_PRESENT" if played => break,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
@@ -91,6 +168,17 @@ fn main() -> anyhow::Result<()> {
             r.set_uri(&agent, &url, &meta).context("SetAVTransportURI")?;
             r.play(&agent).context("Play")?;
             println!("playing on {r}");
+        }
+        Command::Cast { renderer, max_height, port, ffmpeg, video } => cast(&agent, &renderer, max_height, port, ffmpeg, &video)?,
+        Command::Serve { max_height, port, ffmpeg, video } => {
+            let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, max_height)?;
+            let item = stream::Item::new(choice);
+            let server = server::StreamServer::start(port, ffmpeg)?;
+            eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
+            server.set(item);
+            loop {
+                std::thread::park();
+            }
         }
         Command::Pause { renderer } => renderer::find(&agent, &renderer)?.pause(&agent)?,
         Command::Resume { renderer } => renderer::find(&agent, &renderer)?.play(&agent)?,

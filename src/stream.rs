@@ -1,0 +1,269 @@
+//! Serving a video to a renderer as MPEG-TS at a constant rate, so that a
+//! byte offset is a time: renderers that seek in a stream by bytes (as
+//! Samsung TVs do in one without an index) get the time they look for.
+//! As dms serves its transcodes for such renderers (byteseek.go).
+
+use std::io::{self, Read};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::ytdlp::{Choice, Stream};
+
+pub const TS_PACKET: u64 = 188;
+
+/// The DLNA profile and flags of the stream: H.264 and AC3 in MPEG-TS,
+/// byte ranges, transcoded; streaming, background, connection stall, v1.5.
+pub const CONTENT_FEATURES: &str =
+    "DLNA.ORG_PN=AVC_TS_MP_HD_AC3_ISO;DLNA.ORG_OP=01;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+pub const MIME: &str = "video/mpeg";
+
+/// The constant rate of a stream, bit/s: the video capped at the source's
+/// bitrate times 3.5 (x264 at CRF 18 takes more than YouTube's encodes),
+/// which gets three quarters; within 6 and 40 Mbit/s.
+pub fn mux_rate(source_kbps: f64) -> u64 {
+    let mbps = source_kbps * 3.5 * 4.0 / 3.0 / 1000.0;
+    (mbps.clamp(6.0, 40.0) * 1e6) as u64
+}
+
+/// The size of a stream: whole packets of the rate times the duration.
+pub fn size(rate: u64, duration: f64) -> u64 {
+    let n = (duration * rate as f64 / 8.0) as u64;
+    n / TS_PACKET * TS_PACKET
+}
+
+/// The time at a byte offset of a stream at the rate.
+pub fn time_at(rate: u64, offset: u64) -> Duration {
+    Duration::from_secs_f64(offset as f64 * 8.0 / rate as f64)
+}
+
+/// "bytes=a-b" (b optional) for a stream of the size: the first and the
+/// last byte.
+pub fn parse_range(h: &str, size: u64) -> Option<(u64, u64)> {
+    let spec = h.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let start: u64 = a.trim().parse().ok()?;
+    if start >= size {
+        return None;
+    }
+    let b = b.trim();
+    let end = if b.is_empty() { size - 1 } else { b.parse::<u64>().ok()?.min(size - 1) };
+    (end >= start).then_some((start, end))
+}
+
+/// A video served: what to play and at which rate.
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub choice: Choice,
+    pub rate: u64,
+    pub size: u64,
+}
+
+impl Item {
+    pub fn new(choice: Choice) -> Item {
+        let rate = mux_rate(choice.kbps());
+        let size = size(rate, choice.duration);
+        Item { choice, rate, size }
+    }
+}
+
+fn input_args(args: &mut Vec<String>, s: &Stream, start: Duration) {
+    // as yt-dlp fetches it
+    if let Some(ua) = s.headers.get("User-Agent") {
+        args.extend(["-user_agent".into(), ua.clone()]);
+    }
+    let other: String = s
+        .headers
+        .iter()
+        .filter(|(k, _)| k.as_str() != "User-Agent")
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
+    if !other.is_empty() {
+        args.extend(["-headers".into(), other]);
+    }
+    if s.url.starts_with("http") {
+        for a in ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"] {
+            args.push(a.into());
+        }
+    }
+    if !start.is_zero() {
+        args.extend(["-ss".into(), format!("{:.3}", start.as_secs_f64())]);
+    }
+    args.extend(["-i".into(), s.url.clone()]);
+}
+
+/// ffmpeg's arguments for the item from `start`: everything transcoded (a
+/// copied stream would start at a keyframe before the time asked, and the
+/// bytes would be off the times), at the item's constant rate.
+pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
+    let c = &item.choice;
+    let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error"].iter().map(|s| s.to_string()).collect();
+    input_args(&mut args, &c.video, start);
+    if let Some(a) = &c.audio {
+        input_args(&mut args, a, start);
+    }
+    let audio_map = if c.audio.is_some() { "1:a:0" } else { "0:a:0?" };
+    // more than 30 frames a second at 1080p is level 4.2
+    let level = if c.video.fps > 30.0 { "4.2" } else { "4.1" };
+    let video_rate = (item.rate * 3 / 4).to_string();
+    for a in [
+        "-map", "0:v:0", "-map", audio_map,
+        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-profile:v", "high", "-level:v", level,
+        "-maxrate", &video_rate, "-bufsize", &video_rate,
+        "-c:a", "ac3", "-b:a", "256k",
+    ] {
+        args.push(a.to_string());
+    }
+    if !start.is_zero() {
+        // the stream's times, not from 0 at each seek
+        args.extend(["-output_ts_offset".into(), format!("{:.3}", start.as_secs_f64())]);
+    }
+    // no mux delay: the time at byte b is exactly b / rate
+    for a in ["-f", "mpegts", "-muxrate", &item.rate.to_string(), "-muxdelay", "0", "-muxpreload", "0", "pipe:"] {
+        args.push(a.to_string());
+    }
+    args
+}
+
+/// The bytes of a range: ffmpeg's output, padded with null packets when it
+/// ends short (MPEG-TS null packets, PID 0x1FFF). ffmpeg is killed when it
+/// is dropped (the renderer went away or seeked).
+pub struct RangeReader {
+    child: Child,
+    out: ChildStdout,
+    left: u64,
+    ended: bool,
+    padded: u64,
+    pub sent: Arc<Mutex<u64>>,
+}
+
+impl RangeReader {
+    pub fn start(ffmpeg: &str, item: &Item, from: u64, length: u64) -> io::Result<RangeReader> {
+        let mut child = Command::new(ffmpeg)
+            .args(ffmpeg_args(item, time_at(item.rate, from)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let out = child.stdout.take().expect("piped");
+        Ok(RangeReader { child, out, left: length, ended: false, padded: 0, sent: Arc::default() })
+    }
+}
+
+const NULL_PACKET: [u8; 4] = [0x47, 0x1F, 0xFF, 0x10];
+
+impl Read for RangeReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let want = buf.len().min(self.left as usize);
+        let n = if !self.ended {
+            let n = self.out.read(&mut buf[..want])?;
+            if n == 0 {
+                self.ended = true;
+            }
+            n
+        } else {
+            0
+        };
+        let n = if n > 0 {
+            n
+        } else {
+            // the output ended short: null packets for the rest
+            for (i, b) in buf[..want].iter_mut().enumerate() {
+                let at = ((self.padded + i as u64) % TS_PACKET) as usize;
+                *b = if at < 4 { NULL_PACKET[at] } else { 0xFF };
+            }
+            self.padded += want as u64;
+            want
+        };
+        self.left -= n as u64;
+        *self.sent.lock().unwrap() += n as u64;
+        Ok(n)
+    }
+}
+
+impl Drop for RangeReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rates() {
+        assert_eq!(mux_rate(3687.0), 17_206_000);
+        assert_eq!(mux_rate(500.0), 6_000_000); // the minimum
+        assert_eq!(mux_rate(20_000.0), 40_000_000); // the maximum
+    }
+
+    #[test]
+    fn sizes_and_times() {
+        let rate = 8_000_000; // a megabyte a second
+        assert_eq!(size(rate, 10.0), 10_000_000 / 188 * 188);
+        assert_eq!(time_at(rate, 5_000_000), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bytes=0-", 1000), Some((0, 999)));
+        assert_eq!(parse_range("bytes=100-199", 1000), Some((100, 199)));
+        assert_eq!(parse_range("bytes=900-5000", 1000), Some((900, 999)));
+        assert_eq!(parse_range("bytes=1000-", 1000), None);
+        assert_eq!(parse_range("bytes=5-1", 1000), None);
+        assert_eq!(parse_range("bytes=0-1,5-6", 1000), None);
+    }
+
+    #[test]
+    fn padding_is_null_packets() {
+        // a "ffmpeg" with no output: all padding
+        let item = Item {
+            choice: Choice {
+                title: "t".into(),
+                duration: 1.0,
+                video: Stream {
+                    format_id: "v".into(), url: "x".into(), headers: Default::default(),
+                    vcodec: "avc1".into(), acodec: "none".into(), height: 1080, fps: 25.0, kbps: 1000.0,
+                },
+                audio: None,
+            },
+            rate: 6_000_000,
+            size: 0,
+        };
+        let shell = if cfg!(windows) { "cmd" } else { "true" };
+        let mut r = RangeReader::start(shell, &item, 0, 2 * TS_PACKET).unwrap();
+        let mut v = Vec::new();
+        r.read_to_end(&mut v).unwrap();
+        assert_eq!(v.len(), 2 * TS_PACKET as usize);
+        assert_eq!(&v[..4], &NULL_PACKET);
+        assert_eq!(&v[188..192], &NULL_PACKET);
+        assert!(v[4..188].iter().all(|&b| b == 0xFF));
+    }
+
+    #[test]
+    fn args_seek_both_inputs() {
+        let s = |id: &str| Stream {
+            format_id: id.into(), url: format!("https://h/{id}"), headers: Default::default(),
+            vcodec: if id == "v" { "avc1".into() } else { "none".into() },
+            acodec: if id == "a" { "mp4a".into() } else { "none".into() },
+            height: 1080, fps: 60.0, kbps: 1000.0,
+        };
+        let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")) });
+        let a = ffmpeg_args(&item, Duration::from_secs(30)).join(" ");
+        assert!(a.contains("-ss 30.000 -i https://h/v"));
+        assert!(a.contains("-ss 30.000 -i https://h/a"));
+        assert!(a.contains("-map 0:v:0 -map 1:a:0"));
+        assert!(a.contains("-level:v 4.2"));
+        assert!(a.contains("-output_ts_offset 30.000"));
+        assert!(a.contains(&format!("-muxrate {}", item.rate)));
+    }
+}

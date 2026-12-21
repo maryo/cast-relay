@@ -1,0 +1,112 @@
+//! The HTTP server renderers fetch the stream from.
+
+use std::io::{self, Read};
+use std::net::{IpAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Instant;
+
+use anyhow::Context;
+use tiny_http::{Header, Method, Response, Server};
+
+use crate::stream::{self, Item, RangeReader};
+
+/// The server, and the item it serves at /stream.ts.
+pub struct StreamServer {
+    pub port: u16,
+    item: Arc<Mutex<Option<Item>>>,
+}
+
+fn header(k: &str, v: &str) -> Header {
+    Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("valid header")
+}
+
+impl StreamServer {
+    /// Listens on `port` (0: any) of every interface.
+    pub fn start(port: u16, ffmpeg: String) -> anyhow::Result<StreamServer> {
+        let server = Server::http(("0.0.0.0", port)).map_err(|e| anyhow::anyhow!("listening on port {port}: {e}"))?;
+        let port = server.server_addr().to_ip().context("an IP address")?.port();
+        let item: Arc<Mutex<Option<Item>>> = Arc::default();
+        let it = item.clone();
+        thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let item = it.lock().unwrap().clone();
+                let ffmpeg = ffmpeg.clone();
+                thread::spawn(move || serve(req, item, &ffmpeg));
+            }
+        });
+        Ok(StreamServer { port, item })
+    }
+
+    pub fn set(&self, item: Item) {
+        *self.item.lock().unwrap() = Some(item);
+    }
+
+    /// The URL of the stream for a renderer at `renderer`: by the address
+    /// this computer reaches it from.
+    pub fn url_for(&self, renderer: IpAddr) -> anyhow::Result<String> {
+        let s = UdpSocket::bind(("0.0.0.0", 0))?;
+        s.connect((renderer, 1900))?;
+        Ok(format!("http://{}:{}/stream.ts", s.local_addr()?.ip(), self.port))
+    }
+}
+
+fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
+    let remote = req.remote_addr().map(|a| a.to_string()).unwrap_or_default();
+    let range = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
+    let Some(item) = item.filter(|_| req.url().starts_with("/stream.ts")) else {
+        let _ = req.respond(Response::empty(404));
+        return;
+    };
+    let mut headers = vec![
+        header("Content-Type", stream::MIME),
+        header("Accept-Ranges", "bytes"),
+        header("transferMode.dlna.org", "Streaming"),
+        header("contentFeatures.dlna.org", stream::CONTENT_FEATURES),
+    ];
+    let (start, end, status) = match &range {
+        Some(r) => match stream::parse_range(r, item.size) {
+            Some((s, e)) => {
+                headers.push(header("Content-Range", &format!("bytes {s}-{e}/{}", item.size)));
+                (s, e, 206)
+            }
+            None => {
+                let _ = req.respond(
+                    Response::empty(416).with_header(header("Content-Range", &format!("bytes */{}", item.size))),
+                );
+                return;
+            }
+        },
+        None => (0, item.size - 1, 200),
+    };
+    let length = end - start + 1;
+    if *req.method() == Method::Head {
+        let _ = req.respond(
+            Response::new(status.into(), headers, io::empty(), Some(length as usize), None).with_chunked_threshold(usize::MAX),
+        );
+        return;
+    }
+    let at = stream::time_at(item.rate, start);
+    eprintln!("{remote} {} from {:.1} s ({} bytes)", range.as_deref().unwrap_or("all"), at.as_secs_f64(), length);
+    let reader = match RangeReader::start(ffmpeg, &item, start, length) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("starting ffmpeg: {e}");
+            let _ = req.respond(Response::empty(500));
+            return;
+        }
+    };
+    let sent = reader.sent.clone();
+    let began = Instant::now();
+    // a length, not chunks: renderers seek by it
+    let response = Response::new(status.into(), headers, reader.take(length), Some(length as usize), None)
+        .with_chunked_threshold(usize::MAX);
+    let result = req.respond(response);
+    let n = *sent.lock().unwrap();
+    eprintln!(
+        "{remote} served {:.1} s of video in {:.1} s{}",
+        n as f64 * 8.0 / item.rate as f64,
+        began.elapsed().as_secs_f64(),
+        result.err().map(|e| format!(" ({e})")).unwrap_or_default()
+    );
+}

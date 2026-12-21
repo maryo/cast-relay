@@ -54,20 +54,25 @@ pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
     );
     let mut item = Item::new(choice, c.max_height);
     let hevc = c.video_codec == "hevc";
-    let gpu = if c.video_encoder == "gpu" {
-        let found = crate::tools::gpu_encoder(&crate::tools::ffmpeg(&c.ffmpeg), if hevc { "hevc" } else { "h264" });
-        if found.is_none() {
-            crate::info!("no NVIDIA graphics card's encoder works (others aren't used): the processor converts");
-        }
-        found
-    } else {
-        None
+    let gpu = match c.video_encoder.as_str() {
+        "" | "cpu" => None,
+        id => match crate::gpu::find(&crate::tools::ffmpeg(&c.ffmpeg), id) {
+            Some(card) if card.converts(hevc) => Some(card),
+            Some(card) => {
+                crate::info!("{} converts HEVC alone: the processor converts", card.name);
+                None
+            }
+            None => {
+                crate::info!("graphics card {id} doesn't convert (not found, or failing): the processor converts");
+                None
+            }
+        },
     };
     item.set_codecs(crate::stream::Codecs { hevc, aac: c.audio_codec == "aac", gpu, max_rate: u64::from(c.max_rate_mbps) * 1_000_000 });
     crate::info!(
         "converted to {} ({}) and {}",
         if hevc { "HEVC" } else { "H.264" },
-        item.codecs.gpu.as_deref().unwrap_or(if hevc { "libx265" } else { "libx264" }),
+        item.codecs.gpu.as_ref().map(|g| g.name.as_str()).unwrap_or(if hevc { "libx265" } else { "libx264" }),
         if item.codecs.aac { "AAC" } else { "AC-3" }
     );
     if c.container == "matroska" {

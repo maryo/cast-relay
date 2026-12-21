@@ -23,6 +23,7 @@ mod stream;
 mod subtitles;
 mod time;
 mod tools;
+mod gpu;
 mod upnext;
 mod ytdlp;
 

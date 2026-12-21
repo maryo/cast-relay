@@ -169,7 +169,6 @@ const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 const CONTAINERS: [&str; 2] = ["matroska", "mpegts"];
 const VIDEO_CODECS: [&str; 2] = ["h264", "hevc"];
 const AUDIO_CODECS: [&str; 2] = ["ac3", "aac"];
-const VIDEO_ENCODERS: [&str; 2] = ["cpu", "gpu"];
 /// The stream's rate at most, Mbit/s (0: as the video needs).
 const MAX_RATES: [u32; 4] = [0, 25, 15, 8];
 
@@ -413,6 +412,7 @@ enum Msg {
     YtdlpDownload,
     YtdlpDownloaded(Result<(), String>),
     YtdlpChecked(bool),
+    Cards(Vec<crate::gpu::Card>),
     FfmpegTick,
     FfmpegDownloaded(Result<(), String>),
     FfmpegPick,
@@ -477,6 +477,9 @@ struct MainWindow {
     /// Whether yt-dlp runs (None: not known yet); its download as ffmpeg's.
     ytdlp_ok: Option<bool>,
     ytdlp_task: Option<ComponentTask>,
+    /// The graphics cards that convert (None: still being tried).
+    cards: Option<Vec<crate::gpu::Card>>,
+    cards_task: Option<ComponentTask>,
     ytdlp_download: Option<std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>>,
     ytdlp_download_task: Option<ComponentTask>,
     /// What the firewall does to Cast Relay (None: being found out); the
@@ -687,6 +690,8 @@ impl Component for MainWindow {
             ffmpeg_tick: None,
             ytdlp_ok: None,
             ytdlp_task: None,
+            cards: None,
+            cards_task: None,
             ytdlp_download: None,
             ytdlp_download_task: None,
             firewall: None,
@@ -708,6 +713,8 @@ impl Component for MainWindow {
         me.search(context);
         me.update(Msg::FfmpegCheckNow(0), context);
         me.ytdlp_task = Some(context.spawn_background(|_| Msg::YtdlpChecked(check_ytdlp())));
+        let ffmpeg = crate::tools::ffmpeg(&me.config.ffmpeg);
+        me.cards_task = Some(context.spawn_background(move |_| Msg::Cards(crate::gpu::cards(&ffmpeg))));
         me.check_firewall(context);
         // for testing the look: CAST_RELAY_FFMPEG=downloading
         if std::env::var("CAST_RELAY_FFMPEG").as_deref() == Ok("downloading") {
@@ -911,9 +918,10 @@ impl Component for MainWindow {
                     self.config.audio_codec = c.to_string();
                 }
             }
+            Msg::Cards(cards) => self.cards = Some(cards),
             Msg::VideoEncoder(i) => {
-                if let Some(c) = i.and_then(|i| VIDEO_ENCODERS.get(i)) {
-                    self.config.video_encoder = c.to_string();
+                if let Some(id) = i.and_then(|i| self.encoder_choices().into_iter().nth(i)).map(|c| c.0) {
+                    self.config.video_encoder = id;
                 }
             }
             Msg::MaxRate(i) => {
@@ -1488,6 +1496,35 @@ impl MainWindow {
             );
         }
         Some(cells)
+    }
+
+    /// What may convert the picture: (config's video_encoder, the name
+    /// shown): the processor, the cards that convert (AMD's for HEVC alone,
+    /// Intel's untried), the one set when it isn't (or isn't known yet).
+    fn encoder_choices(&self) -> Vec<(String, String)> {
+        use crate::gpu::Vendor;
+        let mut v = vec![("cpu".to_string(), tr("Procesor", "Processor").to_string())];
+        for c in self.cards.iter().flatten() {
+            let note = match c.vendor {
+                Vendor::Amd => tr(" (jen HEVC)", " (HEVC alone)"),
+                Vendor::Intel => tr(" (nevyzkoušeno)", " (untried)"),
+                Vendor::Nvidia => "",
+            };
+            v.push((c.id.clone(), format!("{}{note}", c.id)));
+        }
+        let set = self.config.video_encoder.trim();
+        // "gpu", as first written: the first NVIDIA card
+        if set == "gpu" {
+            if let Some(c) = self.cards.iter().flatten().find(|c| c.vendor == Vendor::Nvidia) {
+                return v.into_iter().map(|(id, n)| (if id == c.id { "gpu".into() } else { id }, n)).collect();
+            }
+        }
+        if !set.is_empty() && !v.iter().any(|c| c.0 == set) {
+            let shown = if set == "gpu" { tr("Grafická karta NVIDIA", "NVIDIA graphics card").to_string() } else { set.to_string() };
+            let note = if self.cards.is_some() { tr(" (nenalezena)", " (not found)") } else { "" };
+            v.push((set.to_string(), format!("{shown}{note}")));
+        }
+        v
     }
 
     /// yt-dlp missing: a red strip with Download; downloading: the progress.
@@ -2120,13 +2157,13 @@ impl MainWindow {
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .items_source(vec![tr("Procesor", "Processor").to_string(), tr("Grafická karta NVIDIA", "NVIDIA graphics card").to_string()])
-                .selected_index(VIDEO_ENCODERS.iter().position(|c| *c == self.config.video_encoder).or(Some(0)))
+                .items_source(self.encoder_choices().into_iter().map(|c| c.1).collect::<Vec<_>>())
+                .selected_index(self.encoder_choices().iter().position(|c| c.0 == self.config.video_encoder).or(Some(0)))
                 .on_selection_changed(context.callback(Msg::VideoEncoder))
                 .tip(wrap(
                     tr(
-                        "Co převádí obraz. Grafická karta NVIDIA převádí několikrát rychleji než procesor a ulehčí mu, hlavně u HEVC. Bez ní (jiné karty zatím ne) převádí procesor.",
-                        "What converts the picture. An NVIDIA graphics card converts several times as fast as the processor and spares it, HEVC above all. Without one (other cards not yet), the processor converts.",
+                        "Co převádí obraz. Grafická karta převádí několikrát rychleji než procesor a ulehčí mu, hlavně u HEVC. Nabízejí se karty, na kterých převod funguje: NVIDIA, AMD jen pro HEVC, Intel nevyzkoušený. Když karta převádět nemůže, převádí procesor.",
+                        "What converts the picture. A graphics card converts several times as fast as the processor and spares it, HEVC above all. Offered are the cards converting works on: NVIDIA, AMD for HEVC alone, Intel untried. When the card cannot convert, the processor does.",
                     ),
                     50,
                 ))

@@ -55,8 +55,9 @@ pub struct Config {
     /// The sound's codec: "ac3" (Dolby Digital: any TV, passed on to an
     /// amplifier as it is), or "aac" (devices without AC-3).
     pub audio_codec: String,
-    /// What converts the picture: "cpu", or "gpu": an NVIDIA graphics
-    /// card's encoder (NVENC), the processor when there is none.
+    /// What converts the picture: "cpu", or a graphics card by its name
+    /// (see gpu: NVIDIA's, AMD's for HEVC, Intel's untried); the processor
+    /// when it doesn't convert.
     pub video_encoder: String,
     /// The stream's rate at most, Mbit/s (a weak Wi-Fi); 0: as the video
     /// needs (see stream::rate).

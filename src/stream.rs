@@ -116,9 +116,9 @@ pub struct Codecs {
     pub hevc: bool,
     /// AAC, else AC-3.
     pub aac: bool,
-    /// The graphics card's encoder (h264_nvenc, hevc_amf…), else the
-    /// processor's (libx264, libx265).
-    pub gpu: Option<String>,
+    /// The graphics card converting (see gpu), else the processor
+    /// (libx264, libx265).
+    pub gpu: Option<crate::gpu::Card>,
     /// The stream's rate at most, bit/s; 0: no limit.
     pub max_rate: u64,
 }
@@ -447,6 +447,9 @@ fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, kind: &str, sta
 pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     let c = &item.choice;
     let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error"].iter().map(|s| s.to_string()).collect();
+    if let Some(card) = &item.codecs.gpu {
+        args.extend(card.device_args());
+    }
     input_args(&mut args, &c.video, &item.local_video, "v", start);
     if let Some(a) = &c.audio {
         input_args(&mut args, a, &item.local_audio, "a", start);
@@ -558,16 +561,15 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
 /// frames elsewhere than forced, which Matroska's clusters can't take.)
 fn video_codec_args(c: &Codecs, level: &str, rate: &str) -> Vec<String> {
     let profile = if c.hevc { "main" } else { "high" };
-    let mut a: Vec<&str> = match c.gpu.as_deref() {
-        Some(e) => vec![
-            "-c:v", e, "-preset", "p5", "-tune", "ll", "-rc", "vbr", "-cq", if c.hevc { "25" } else { "21" }, "-b:v", "0", "-bf", "0",
-            "-forced-idr", "1",
-        ],
-        None if c.hevc => vec!["-c:v", "libx265", "-preset", "fast", "-tune", "zerolatency", "-crf", "20", "-x265-params", "log-level=error"],
-        None => vec!["-c:v", "libx264", "-preset", "medium", "-tune", "zerolatency", "-crf", "18"],
+    let mut a: Vec<String> = match &c.gpu {
+        Some(card) => card.codec_args(c.hevc, rate.parse().unwrap_or(0)),
+        None if c.hevc => ["-c:v", "libx265", "-preset", "fast", "-tune", "zerolatency", "-crf", "20", "-x265-params", "log-level=error"]
+            .map(String::from)
+            .to_vec(),
+        None => ["-c:v", "libx264", "-preset", "medium", "-tune", "zerolatency", "-crf", "18"].map(String::from).to_vec(),
     };
-    a.extend(["-pix_fmt", "yuv420p", "-profile:v", profile, "-level:v", level, "-maxrate", rate, "-bufsize", rate]);
-    a.into_iter().map(String::from).collect()
+    a.extend(["-pix_fmt", "yuv420p", "-profile:v", profile, "-level:v", level, "-maxrate", rate, "-bufsize", rate].map(String::from));
+    a
 }
 
 /// The subtitles filter burning `file` in, letters `size` percent of the
@@ -706,7 +708,8 @@ mod tests {
         assert!(cpu.starts_with("-c:v libx264 ") && cpu.contains("-profile:v high -level:v 4.1 -maxrate 8000000"));
         let hevc = Codecs { hevc: true, ..Codecs::default() };
         assert!(video_codec_args(&hevc, "4.1", "1").join(" ").starts_with("-c:v libx265 "));
-        let nv = Codecs { hevc: true, gpu: Some("hevc_nvenc".into()), ..Codecs::default() };
+        let card = crate::gpu::Card { vendor: crate::gpu::Vendor::Nvidia, name: "n".into(), id: "n".into(), index: 0 };
+        let nv = Codecs { hevc: true, gpu: Some(card), ..Codecs::default() };
         let a = video_codec_args(&nv, "4.1", "1").join(" ");
         assert!(a.starts_with("-c:v hevc_nvenc ") && a.contains("-cq 25") && a.contains("-forced-idr 1") && a.contains("-profile:v main"));
     }

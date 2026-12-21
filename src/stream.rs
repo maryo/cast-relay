@@ -411,7 +411,9 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
         "-c:v", "libx264", "-preset", "medium", "-tune", "zerolatency", "-crf", "18", "-pix_fmt", "yuv420p",
         "-profile:v", "high", "-level:v", level,
         "-maxrate", &video_rate, "-bufsize", &video_rate,
-        "-c:a", "ac3", "-b:a", "256k",
+        // at 48 kHz: YouTube's is 44.1, which AC3 allows, but TVs' decoders
+        // are made for 48 (DVD, Blu-ray, broadcast)
+        "-c:a", "ac3", "-b:a", "256k", "-ar", "48000",
     ] {
         args.push(a.to_string());
     }

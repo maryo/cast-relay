@@ -333,6 +333,17 @@ impl Item {
         }
     }
 
+    /// Where what is sent to the renderer is recorded (sent.mkv or sent.ts
+    /// in its folder, each byte where it is in the stream), when the log is
+    /// detailed.
+    pub fn record_file(&self) -> Option<std::path::PathBuf> {
+        if !crate::log::debugging() {
+            return None;
+        }
+        let ext = if self.matroska.is_some() { "mkv" } else { "ts" };
+        self.dir.lock().unwrap().as_ref().map(|d| d.join(format!("sent.{ext}")))
+    }
+
     /// Converted so: the rate (and the MPEG-TS size) for the codec, under
     /// the limit (6 Mbit/s at least, 4 in Matroska, as without one).
     pub fn set_codecs(&mut self, codecs: Codecs) {

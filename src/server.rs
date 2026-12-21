@@ -160,16 +160,26 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
     }
 }
 
-/// A reader counting what it gave.
+/// A reader counting what it gave; recording it, where it is in the
+/// stream, when a file is given (see Item::record_file).
 struct Counted {
     inner: Box<dyn Read + Send>,
     sent: Arc<Mutex<u64>>,
+    record: Option<(std::fs::File, u64)>,
 }
 
 impl Read for Counted {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(b)?;
         *self.sent.lock().unwrap() += n as u64;
+        if let Some((file, at)) = self.record.as_mut() {
+            use std::io::{Seek, SeekFrom, Write};
+            if file.seek(SeekFrom::Start(*at)).and_then(|_| file.write_all(&b[..n])).is_err() {
+                self.record = None; // the disk full, say: no more recording
+            } else {
+                *at += n as u64;
+            }
+        }
         Ok(n)
     }
 }
@@ -356,7 +366,13 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         }
     };
     let sent: Arc<Mutex<u64>> = Arc::default();
-    let reader = Counted { inner: reader, sent: sent.clone() };
+    // detailed log: what the renderer gets recorded (a fault on it is then
+    // told from one in the stream)
+    let record = item.record_file().and_then(|p| std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&p).ok().map(|f| (p, f)));
+    if let Some((p, _)) = &record {
+        crate::debug!("{remote} recording what is sent in {}", p.display());
+    }
+    let reader = Counted { inner: reader, sent: sent.clone(), record: record.map(|(_, f)| (f, start)) };
     let began = Instant::now();
     // a length, not chunks: renderers seek by it
     let response = Response::new(status.into(), headers, reader.take(length), Some(length as usize), None)

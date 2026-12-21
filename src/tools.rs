@@ -195,3 +195,34 @@ pub fn download_ytdlp(progress: &dyn Fn(u64, u64)) -> anyhow::Result<PathBuf> {
     std::fs::rename(&tmp, &dest).with_context(|| format!("cannot write {}", dest.display()))?;
     Ok(dest)
 }
+
+/// The graphics card's encoder of the codec ("h264", "hevc") when it works
+/// with this ffmpeg on this computer: NVIDIA's (NVENC), tried on a moment
+/// of a test picture (once per ffmpeg and codec). AMD's made key frames
+/// elsewhere than forced; Intel's is untried.
+pub fn gpu_encoder(ffmpeg: &std::path::Path, codec: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static FOUND: OnceLock<Mutex<HashMap<(PathBuf, String), Option<String>>>> = OnceLock::new();
+    let key = (ffmpeg.to_path_buf(), codec.to_string());
+    if let Some(found) = FOUND.get_or_init(Default::default).lock().unwrap().get(&key) {
+        return found.clone();
+    }
+    let works = |encoder: &str| {
+        let mut cmd = std::process::Command::new(ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-t", "0.5"])
+            .args(["-c:v", encoder, "-pix_fmt", "yuv420p", "-f", "null", "-"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.status().is_ok_and(|s| s.success())
+    };
+    let found = Some(format!("{codec}_nvenc")).filter(|e| works(e));
+    FOUND.get_or_init(Default::default).lock().unwrap().insert(key, found.clone());
+    found
+}

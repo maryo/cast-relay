@@ -17,7 +17,7 @@ use crate::dial::{self, Dial};
 use crate::lounge::{self, Identity, Message, Session};
 use crate::renderer::Renderer;
 use crate::server::StreamServer;
-use crate::stream::{self, Item};
+use crate::stream::Item;
 use crate::time::format_hms;
 use crate::ytdlp;
 
@@ -53,6 +53,23 @@ pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
         choice.duration
     );
     let mut item = Item::new(choice, c.max_height);
+    let hevc = c.video_codec == "hevc";
+    let gpu = if c.video_encoder == "gpu" {
+        let found = crate::tools::gpu_encoder(&crate::tools::ffmpeg(&c.ffmpeg), if hevc { "hevc" } else { "h264" });
+        if found.is_none() {
+            crate::info!("no NVIDIA graphics card's encoder works (others aren't used): the processor converts");
+        }
+        found
+    } else {
+        None
+    };
+    item.set_codecs(crate::stream::Codecs { hevc, aac: c.audio_codec == "aac", gpu, max_rate: u64::from(c.max_rate_mbps) * 1_000_000 });
+    crate::info!(
+        "converted to {} ({}) and {}",
+        if hevc { "HEVC" } else { "H.264" },
+        item.codecs.gpu.as_deref().unwrap_or(if hevc { "libx265" } else { "libx264" }),
+        if item.codecs.aac { "AAC" } else { "AC-3" }
+    );
     if c.container == "matroska" {
         // the subtitles in it: per wanted language the best track
         let tracks: Vec<_> = c
@@ -422,11 +439,12 @@ impl Ctx {
         self.server.set(item.clone());
         let Ok(stream_url) = self.server.url_for(self.renderer_ip) else { return };
         let caption = caption_url(&stream_url, &self.server);
+        let (mime, features) = item.mime();
         let meta = crate::didl::video_item(
             &item.choice.title,
             &stream_url,
-            stream::MIME,
-            stream::CONTENT_FEATURES,
+            mime,
+            features,
             Some(item.choice.duration),
             Some(item.size),
             caption.as_deref(),

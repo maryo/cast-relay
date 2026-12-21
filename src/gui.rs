@@ -167,6 +167,11 @@ fn config_path(input: &Input, state: Option<State>) -> PathBuf {
 const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 /// Containers offered, as config.json has them.
 const CONTAINERS: [&str; 2] = ["matroska", "mpegts"];
+const VIDEO_CODECS: [&str; 2] = ["h264", "hevc"];
+const AUDIO_CODECS: [&str; 2] = ["ac3", "aac"];
+const VIDEO_ENCODERS: [&str; 2] = ["cpu", "gpu"];
+/// The stream's rate at most, Mbit/s (0: as the video needs).
+const MAX_RATES: [u32; 4] = [0, 25, 15, 8];
 
 /// Languages offered: the Unicode CLDR's names (see languages).
 use crate::languages::LANGUAGES;
@@ -392,6 +397,10 @@ enum Msg {
     RemoveLanguage(Which, String),
     AutomaticSubtitles(bool),
     Container(Option<usize>),
+    VideoCodec(Option<usize>),
+    AudioCodec(Option<usize>),
+    VideoEncoder(Option<usize>),
+    MaxRate(Option<usize>),
     BurnIn(bool),
     VolumeControl(bool),
     Port(String),
@@ -890,6 +899,26 @@ impl Component for MainWindow {
             Msg::Container(i) => {
                 if let Some(c) = i.and_then(|i| CONTAINERS.get(i)) {
                     self.config.container = c.to_string();
+                }
+            }
+            Msg::VideoCodec(i) => {
+                if let Some(c) = i.and_then(|i| VIDEO_CODECS.get(i)) {
+                    self.config.video_codec = c.to_string();
+                }
+            }
+            Msg::AudioCodec(i) => {
+                if let Some(c) = i.and_then(|i| AUDIO_CODECS.get(i)) {
+                    self.config.audio_codec = c.to_string();
+                }
+            }
+            Msg::VideoEncoder(i) => {
+                if let Some(c) = i.and_then(|i| VIDEO_ENCODERS.get(i)) {
+                    self.config.video_encoder = c.to_string();
+                }
+            }
+            Msg::MaxRate(i) => {
+                if let Some(r) = i.and_then(|i| MAX_RATES.get(i)) {
+                    self.config.max_rate_mbps = *r;
                 }
             }
             Msg::BurnIn(v) => self.config.burn_in_subtitles = v,
@@ -1941,8 +1970,42 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            CheckBox::new()
+            heading(tr("Kodek obrazu", "Picture codec"), 9),
+            ComboBox::new()
                 .grid_row(9)
+                .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(vec!["H.264".to_string(), "HEVC (H.265)".to_string()])
+                .selected_index(VIDEO_CODECS.iter().position(|c| *c == self.config.video_codec).or(Some(0)))
+                .on_selection_changed(context.callback(Msg::VideoCodec))
+                .tip(wrap(
+                    tr(
+                        "H.264 přehraje každé zařízení. HEVC má při stejném obrazu zhruba poloviční datový tok (slabší Wi-Fi, 4K), ale umí ho jen novější zařízení a převod je náročnější: hodí se s převodem na grafické kartě (Pokročilé).",
+                        "Any device plays H.264. HEVC takes about half the data for the same picture (a weak Wi-Fi, 4K), but only newer devices play it and converting to it takes more: best with the graphics card converting (Advanced).",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Kodek zvuku", "Sound codec"), 10),
+            ComboBox::new()
+                .grid_row(10)
+                .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(vec!["AC-3 (Dolby Digital)".to_string(), "AAC".to_string()])
+                .selected_index(AUDIO_CODECS.iter().position(|c| *c == self.config.audio_codec).or(Some(0)))
+                .on_selection_changed(context.callback(Msg::AudioCodec))
+                .tip(wrap(
+                    tr(
+                        "AC-3 přehraje skoro každá televize a pošle ho dál do zesilovače (HDMI, optika) beze změny. AAC pro zařízení, která AC-3 neumí.",
+                        "Nearly any TV plays AC-3 and passes it on to an amplifier (HDMI, optical) as it is. AAC for devices without AC-3.",
+                    ),
+                    50,
+                ))
+                .into(),
+            CheckBox::new()
+                .grid_row(11)
                 .grid_column(1)
                 .is_checked(self.config.volume_control)
                 .content(checkbox_text(tr("Ovládat hlasitost zařízení z aplikací", "Control the device's volume from the apps")))
@@ -2051,11 +2114,45 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading_top(tr("Dostupnost v sítích", "Networks served"), 5, 7.0),
+            heading(tr("Převod obrazu", "Picture converted by"), 5),
+            ComboBox::new()
+                .grid_row(5)
+                .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(vec![tr("Procesor", "Processor").to_string(), tr("Grafická karta NVIDIA", "NVIDIA graphics card").to_string()])
+                .selected_index(VIDEO_ENCODERS.iter().position(|c| *c == self.config.video_encoder).or(Some(0)))
+                .on_selection_changed(context.callback(Msg::VideoEncoder))
+                .tip(wrap(
+                    tr(
+                        "Co převádí obraz. Grafická karta NVIDIA převádí několikrát rychleji než procesor a ulehčí mu, hlavně u HEVC. Bez ní (jiné karty zatím ne) převádí procesor.",
+                        "What converts the picture. An NVIDIA graphics card converts several times as fast as the processor and spares it, HEVC above all. Without one (other cards not yet), the processor converts.",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Datový tok do zařízení", "Data rate to the device"), 6),
+            ComboBox::new()
+                .grid_row(6)
+                .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .items_source(vec![tr("Automaticky", "Automatic").to_string(), tr("Nejvýš 25 Mbit/s", "25 Mbit/s at most").to_string(), tr("Nejvýš 15 Mbit/s", "15 Mbit/s at most").to_string(), tr("Nejvýš 8 Mbit/s", "8 Mbit/s at most").to_string()])
+                .selected_index(MAX_RATES.iter().position(|r| *r == self.config.max_rate_mbps).or(Some(0)))
+                .on_selection_changed(context.callback(Msg::MaxRate))
+                .tip(wrap(
+                    tr(
+                        "Kolik dat se posílá do zařízení. Automaticky: podle videa (Full HD zhruba 10 Mbit/s, HEVC méně). Strop pro slabší Wi-Fi, za cenu horšího obrazu.",
+                        "How much data goes to the device. Automatic: as the video needs (Full HD about 10 Mbit/s, HEVC less). A limit for a weak Wi-Fi, at the cost of the picture.",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading_top(tr("Dostupnost v sítích", "Networks served"), 7, 7.0),
             // the radio buttons and the networks to tick under them, one row
             // (an empty row of its own would still be spaced)
             StackPanel::new()
-                .grid_row(5)
+                .grid_row(7)
                 .grid_column(1)
                 .spacing(6.0)
                 .children(vec![
@@ -2097,7 +2194,7 @@ impl MainWindow {
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0))
                     .columns([GridLength::Pixel(190.0), GridLength::STAR])
-                    .rows(vec![GridLength::Auto; 10])
+                    .rows(vec![GridLength::Auto; 12])
                     .column_spacing(12.0)
                     .row_spacing(10.0)
                     .children(if self.tab == 1 { advanced } else { rows }),

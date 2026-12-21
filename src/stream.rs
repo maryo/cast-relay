@@ -105,6 +105,35 @@ pub struct Item {
     dir: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// Served as Matroska with its subtitles in it (see mkv); else MPEG-TS.
     pub matroska: Option<Arc<Matroska>>,
+    /// How it is converted.
+    pub codecs: Codecs,
+}
+
+/// How a stream is converted: its codecs, the encoder, the rate at most.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Codecs {
+    /// HEVC, else H.264.
+    pub hevc: bool,
+    /// AAC, else AC-3.
+    pub aac: bool,
+    /// The graphics card's encoder (h264_nvenc, hevc_amf…), else the
+    /// processor's (libx264, libx265).
+    pub gpu: Option<String>,
+    /// The stream's rate at most, bit/s; 0: no limit.
+    pub max_rate: u64,
+}
+
+impl Default for Codecs {
+    fn default() -> Self {
+        Codecs { hevc: false, aac: false, gpu: None, max_rate: 0 }
+    }
+}
+
+/// The share of H.264's rate a codec takes for the same picture: HEVC
+/// about 0.6 (its encoders make half the bits at equal quality, with
+/// room for its peaks).
+fn codec_share(c: &Codecs) -> f64 {
+    if c.hevc { 0.6 } else { 1.0 }
 }
 
 /// A Matroska item: the subtitle tracks in it, their files, its layout.
@@ -163,7 +192,7 @@ impl Item {
                 }
             }
             *m.files.lock().unwrap() = files;
-            self.rate = matroska_rate(self.choice.kbps() * pixel_share(&self.choice, self.height));
+            self.rate = self.rate_for(true);
             match crate::mkv::probe(ffmpeg, &ffmpeg_args(self, Duration::ZERO)) {
                 Ok((ebml, tracks)) => {
                     let layout = crate::mkv::Layout::new(&ebml, &tracks, self.choice.duration, self.rate / 8);
@@ -286,6 +315,7 @@ impl Item {
         // fewer bits
         let rate = mux_rate(choice.kbps() * pixel_share(&choice, height));
         let size = size(rate, choice.duration);
+        // (set_codecs sets them again)
         let local_extra = choice.extra_audio.iter().map(|_| Local::default()).collect();
         Item {
             choice,
@@ -299,13 +329,41 @@ impl Item {
             subtitles: Arc::default(),
             dir: Arc::default(),
             matroska: None,
+            codecs: Codecs::default(),
         }
     }
 
-    /// The MIME type and DLNA features of the stream.
+    /// Converted so: the rate (and the MPEG-TS size) for the codec, under
+    /// the limit (6 Mbit/s at least, 4 in Matroska, as without one).
+    pub fn set_codecs(&mut self, codecs: Codecs) {
+        self.codecs = codecs;
+        self.rate = self.rate_for(false);
+        self.size = size(self.rate, self.choice.duration);
+    }
+
+    /// The stream's rate: MPEG-TS's or Matroska's for the source, the share
+    /// of the codec, at most the limit.
+    fn rate_for(&self, matroska: bool) -> u64 {
+        let kbps = self.choice.kbps() * pixel_share(&self.choice, self.height) * codec_share(&self.codecs);
+        let rate = if matroska { matroska_rate(kbps) } else { mux_rate(kbps) };
+        let floor = if matroska { 4_000_000 } else { 6_000_000 };
+        match self.codecs.max_rate {
+            0 => rate,
+            max => rate.min(max.max(floor)),
+        }
+    }
+
+    /// The MIME type and DLNA features of the stream: MPEG-TS of H.264
+    /// and AC-3 or AAC with their DLNA profile (some TVs want one), other
+    /// codecs without (DLNA has none for HEVC).
     pub fn mime(&self) -> (&'static str, &'static str) {
+        const PLAIN: &str = "DLNA.ORG_OP=01;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000";
         if self.matroska.is_some() {
-            ("video/x-matroska", "DLNA.ORG_OP=01;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000")
+            ("video/x-matroska", PLAIN)
+        } else if self.codecs.hevc {
+            (MIME, PLAIN)
+        } else if self.codecs.aac {
+            (MIME, "DLNA.ORG_PN=AVC_TS_MP_HD_AAC_MULT5_ISO;DLNA.ORG_OP=01;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01700000000000000000000000000000")
         } else {
             (MIME, CONTENT_FEATURES)
         }
@@ -397,14 +455,19 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
         input_args(&mut args, a, l, &format!("a{}", i + 1), start);
     }
     let audio_map = if c.audio.is_some() { "1:a:0" } else { "0:a:0?" };
-    // H.264's level for the picture: 1080p 4.1 (more than 30 frames a
-    // second 4.2), 1440p 5.0 (5.1), 4K 5.1 (5.2)
+    // the level for the picture: H.264 1080p 4.1 (more than 30 frames a
+    // second 4.2), 1440p 5.0 (5.1), 4K 5.1 (5.2); HEVC 1080p 4.1 (60 frames
+    // too), 1440p 5.0 (5.1), 4K 5.1
     let (out_w, out_h) = fit(c.video.width, c.video.height, item.height);
     let fast = c.video.fps > 30.0;
-    let level = match u64::from(out_w) * u64::from(out_h) {
-        p if p <= 1920 * 1088 => if fast { "4.2" } else { "4.1" },
-        p if p <= 2560 * 1600 => if fast { "5.1" } else { "5.0" },
-        _ => if fast { "5.2" } else { "5.1" },
+    let pixels = u64::from(out_w) * u64::from(out_h);
+    let level = match (item.codecs.hevc, pixels) {
+        (false, p) if p <= 1920 * 1088 => if fast { "4.2" } else { "4.1" },
+        (false, p) if p <= 2560 * 1600 => if fast { "5.1" } else { "5.0" },
+        (false, _) => if fast { "5.2" } else { "5.1" },
+        (true, p) if p <= 1920 * 1088 => "4.1",
+        (true, p) if p <= 2560 * 1600 => if fast { "5.1" } else { "5.0" },
+        (true, _) => "5.1",
     };
     // the video under the rate, with room for audio and the container; in
     // Matroska with room for a cluster's peaks in its slot
@@ -427,18 +490,13 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     if !filters.is_empty() {
         args.extend(["-vf".into(), filters.join(",")]);
     }
-    for a in [
-        "-map", "0:v:0", "-map", audio_map,
-        // zerolatency: no frames waited for ahead, the stream starts sooner
-        "-c:v", "libx264", "-preset", "medium", "-tune", "zerolatency", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-profile:v", "high", "-level:v", level,
-        "-maxrate", &video_rate, "-bufsize", &video_rate,
-        // at 48 kHz: YouTube's is 44.1, which AC3 allows, but TVs' decoders
-        // are made for 48 (DVD, Blu-ray, broadcast)
-        "-c:a", "ac3", "-b:a", "256k", "-ar", "48000",
-    ] {
-        args.push(a.to_string());
-    }
+    args.extend(["-map".into(), "0:v:0".into(), "-map".into(), audio_map.into()]);
+    args.extend(video_codec_args(&item.codecs, level, &video_rate));
+    // at 48 kHz: YouTube's is 44.1, which AC3 allows, but TVs' decoders
+    // are made for 48 (DVD, Blu-ray, broadcast)
+    let audio: &[&str] = if item.codecs.aac { &["-c:a", "aac", "-b:a", "192k"] } else { &["-c:a", "ac3", "-b:a", "256k"] };
+    args.extend(audio.iter().map(|s| s.to_string()));
+    args.extend(["-ar".into(), "48000".into()]);
     // the extra audio tracks after the original, each with its language
     // for the renderer's choice of audio
     for i in 0..c.extra_audio.len() {
@@ -488,6 +546,28 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
         args.push(a.to_string());
     }
     args
+}
+
+/// The picture's encoder and its settings: 8-bit 4:2:0 (what TVs play),
+/// the level, at most `rate` bit/s; no frames waited for ahead, so that the
+/// stream starts soon; the key frames the caller forces taken (NVIDIA's:
+/// forced-idr). Measured on a Full HD film against x264 CRF 18 (5.9
+/// Mbit/s, SSIM 0.9945): NVIDIA's H.264 at CQ 21 4.5 Mbit/s, 0.9949, 2.5
+/// times as fast; x265 CRF 20 2.6 Mbit/s, 0.9934; NVIDIA's HEVC at CQ 25
+/// 2.4 Mbit/s, 0.9932, 7 times as fast as x265. (AMD's encoders made key
+/// frames elsewhere than forced, which Matroska's clusters can't take.)
+fn video_codec_args(c: &Codecs, level: &str, rate: &str) -> Vec<String> {
+    let profile = if c.hevc { "main" } else { "high" };
+    let mut a: Vec<&str> = match c.gpu.as_deref() {
+        Some(e) => vec![
+            "-c:v", e, "-preset", "p5", "-tune", "ll", "-rc", "vbr", "-cq", if c.hevc { "25" } else { "21" }, "-b:v", "0", "-bf", "0",
+            "-forced-idr", "1",
+        ],
+        None if c.hevc => vec!["-c:v", "libx265", "-preset", "fast", "-tune", "zerolatency", "-crf", "20", "-x265-params", "log-level=error"],
+        None => vec!["-c:v", "libx264", "-preset", "medium", "-tune", "zerolatency", "-crf", "18"],
+    };
+    a.extend(["-pix_fmt", "yuv420p", "-profile:v", profile, "-level:v", level, "-maxrate", rate, "-bufsize", rate]);
+    a.into_iter().map(String::from).collect()
 }
 
 /// The subtitles filter burning `file` in, letters `size` percent of the
@@ -621,6 +701,17 @@ mod tests {
     }
 
     #[test]
+    fn encoders() {
+        let cpu = video_codec_args(&Codecs::default(), "4.1", "8000000").join(" ");
+        assert!(cpu.starts_with("-c:v libx264 ") && cpu.contains("-profile:v high -level:v 4.1 -maxrate 8000000"));
+        let hevc = Codecs { hevc: true, ..Codecs::default() };
+        assert!(video_codec_args(&hevc, "4.1", "1").join(" ").starts_with("-c:v libx265 "));
+        let nv = Codecs { hevc: true, gpu: Some("hevc_nvenc".into()), ..Codecs::default() };
+        let a = video_codec_args(&nv, "4.1", "1").join(" ");
+        assert!(a.starts_with("-c:v hevc_nvenc ") && a.contains("-cq 25") && a.contains("-forced-idr 1") && a.contains("-profile:v main"));
+    }
+
+    #[test]
     fn padding_is_null_packets() {
         // a "ffmpeg" with no output: all padding
         let item = Item {
@@ -645,6 +736,7 @@ mod tests {
             subtitles: Arc::default(),
             dir: Arc::default(),
             matroska: None,
+            codecs: Codecs::default(),
         };
         let shell = if cfg!(windows) { "cmd" } else { "true" };
         let mut r = RangeReader::start(shell, &item, 0, 2 * TS_PACKET).unwrap();

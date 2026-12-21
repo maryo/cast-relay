@@ -49,6 +49,18 @@ pub struct Config {
     /// subtitles in it, chosen and switched off on the TV's remote
     /// (Samsung TVs show no subtitle files of what is cast to them).
     pub container: String,
+    /// The picture's codec: "h264" (any device), or "hevc" (H.265: about
+    /// half the bits for the same picture; newer devices, 4K ones).
+    pub video_codec: String,
+    /// The sound's codec: "ac3" (Dolby Digital: any TV, passed on to an
+    /// amplifier as it is), or "aac" (devices without AC-3).
+    pub audio_codec: String,
+    /// What converts the picture: "cpu", or "gpu": an NVIDIA graphics
+    /// card's encoder (NVENC), the processor when there is none.
+    pub video_encoder: String,
+    /// The stream's rate at most, Mbit/s (a weak Wi-Fi); 0: as the video
+    /// needs (see stream::rate).
+    pub max_rate_mbps: u32,
     /// Subtitles burnt into the picture; else given to the renderer as a
     /// file (Samsung TVs show one, switched on and off on their remote).
     pub burn_in_subtitles: bool,
@@ -128,6 +140,10 @@ impl Default for Config {
             preferred_subtitle_languages: Vec::new(),
             automatic_subtitles: false,
             container: "mpegts".into(),
+            video_codec: "h264".into(),
+            audio_codec: "ac3".into(),
+            video_encoder: "cpu".into(),
+            max_rate_mbps: 0,
             burn_in_subtitles: false,
             volume_control: false,
             burn_in_text_size: 0.0,

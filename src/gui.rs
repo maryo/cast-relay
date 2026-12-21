@@ -1509,8 +1509,8 @@ impl MainWindow {
                 .on_selection_changed(context.callback(Msg::SourceHeight))
                 .tip(wrap(
                     tr(
-                        "Nejvyšší kvalita, ve které se video stáhne (u svislého videa platí rozměr naležato, třeba 1080 × 1920 je Full HD). Vyšší než rozlišení zařízení se zmenší a má víc detailů, protože ji YouTube kóduje lépe. Nižší stáhne méně dat.",
-                        "The highest quality the video is downloaded in (an upright video counts lying down: 1080 × 1920 is Full HD). Above the device's resolution it is scaled down, with more detail, as YouTube codes it better. Lower downloads less.",
+                        "Nejvyšší kvalita, ve které se video stáhne (u svislého videa platí rozměr naležato, třeba 1080 × 1920 je Full HD). Vyšší než rozlišení zařízení se zmenší a má víc detailů, protože ji YouTube kóduje lépe. Nižší stáhne méně dat a pošle se, jak je, nezvětšuje se.",
+                        "The highest quality the video is downloaded in (an upright video counts lying down: 1080 × 1920 is Full HD). Above the device's resolution it is scaled down, with more detail, as YouTube codes it better. Lower downloads less and is sent as it is, not enlarged.",
                     ),
                     50,
                 ))

@@ -36,7 +36,9 @@ pub struct Options {
 /// subtitles.
 pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
     let info = ytdlp::info(url)?;
-    let choice = ytdlp::choose(&info, c.source_height.max(c.max_height), &c.preferred_audio_languages, c.prefer_original_audio)?;
+    // at most the quality chosen to download, even below the device's
+    // (less to download): a smaller video is sent as it is
+    let choice = ytdlp::choose(&info, c.source_height, &c.preferred_audio_languages, c.prefer_original_audio)?;
     let subtitle = crate::subtitles::pick(&choice.subtitles, &c.preferred_subtitle_languages, c.automatic_subtitles);
     crate::info!(
         "{}: video {} ({} {}p{}), audio {}{}, subtitles {}, {:.0} s",

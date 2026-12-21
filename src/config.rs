@@ -24,8 +24,9 @@ pub struct Config {
     /// enlarged.
     pub max_height: u32,
     /// The highest quality to download, as YouTube names it (its shorter
-    /// side): above max_height YouTube's VP9 and AV1, scaled down, have
-    /// more detail than its H.264.
+    /// side), even below max_height (less to download: sent as it is).
+    /// Above max_height YouTube's VP9 and AV1, scaled down, have more
+    /// detail than its H.264.
     pub source_height: u32,
     /// The original audio track first and the default one (YouTube adds
     /// automatic dubs to many videos); else the first of

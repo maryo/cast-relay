@@ -260,7 +260,7 @@ fn main() -> anyhow::Result<()> {
             let r = renderer::find(&agent, &renderer_of(&c)?)?;
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
             let name = name
-                .or_else(|| (!c.name.is_empty()).then(|| c.name.clone()))
+                .or_else(|| c.name.clone().filter(|n| !n.trim().is_empty()))
                 .unwrap_or_else(|| receiver::default_name(&r.friendly_name, c.max_height));
             let opts = receiver::Options {
                 name,

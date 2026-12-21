@@ -14,9 +14,10 @@ pub struct Config {
     /// The renderer (TV) to play on: its IP address, UDN, a part of its
     /// name, or its description's URL.
     pub renderer: String,
-    /// The name phones show; empty: the renderer's with the quality after
-    /// it ("[TV]Samsung LED55 (Full HD)").
-    pub name: String,
+    /// The name phones show; when not given (or empty): the renderer's with
+    /// the quality after it ("[TV]Samsung LED55 (Full HD)").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The height of the video on the renderer: a higher source is scaled
     /// down to it.
     pub max_height: u32,
@@ -36,7 +37,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             renderer: String::new(),
-            name: String::new(),
+            name: None,
             max_height: 1080,
             source_height: 1440,
             audio_languages: Vec::new(),

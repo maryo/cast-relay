@@ -219,6 +219,13 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     for i in 0..c.extra_audio.len() {
         args.extend(["-map".into(), format!("{}:a:0", i + 2)]);
     }
+    // the original first and the default one; the others to switch to
+    if !c.extra_audio.is_empty() {
+        args.extend(["-disposition:a:0".into(), "default".into()]);
+        for i in 1..=c.extra_audio.len() {
+            args.extend([format!("-disposition:a:{i}"), "0".into()]);
+        }
+    }
     let tracks = c.audio.iter().chain(&c.extra_audio);
     for (i, a) in tracks.enumerate() {
         if let Some(l) = iso639_2(&a.language) {

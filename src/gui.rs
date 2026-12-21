@@ -1519,13 +1519,15 @@ impl MainWindow {
             CheckBox::new()
                 .grid_row(4)
                 .grid_column(1)
-                .is_checked(self.config.prefer_original_audio)
+                // no more tracks: nothing else to put first, the original plays
+                .is_enabled(!self.audio_languages.is_empty())
+                .is_checked(self.config.prefer_original_audio || self.audio_languages.is_empty())
                 .content(checkbox_text(tr("Původní zvuk jako výchozí", "The original audio first")))
                 .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::OriginalAudio(v.unwrap_or(false))))
                 .tip(wrap(
                     tr(
-                        "YouTube přidává k mnoha videím automatický dabing. Zaškrtnuté: hraje původní zvuk, dabing jde přepnout na zařízení.",
-                        "YouTube adds automatic dubs to many videos. Checked: the original audio plays, dubs can be switched to on the device.",
+                        "Zaškrtnuté: hraje původní zvuk a další stopy (třeba dabing) jdou přepnout na zařízení. Nezaškrtnuté: hraje první z dalších stop, kterou video má, původní jde přepnout. Bez dalších stop hraje vždy původní zvuk.",
+                        "Checked: the original audio plays and the more tracks (dubs, say) can be switched to on the device. Unchecked: the first of the more tracks the video has plays, the original can be switched to. Without more tracks the original always plays.",
                     ),
                     50,
                 ))

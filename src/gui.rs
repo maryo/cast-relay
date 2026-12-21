@@ -924,16 +924,22 @@ impl Component for MainWindow {
         if let Some(png) = icon_png(16) {
             title_bar = title_bar.icon(Icon::image_data(EncodedImage::from_static(png)));
         }
+        // the error's row only with one (an empty row would still be spaced)
+        let error = self.error.is_some();
+        let at = |r: i32| if error { r + 1 } else { r };
+        let mut rows = vec![GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto];
+        if error {
+            rows.insert(1, GridLength::Auto);
+        }
         let content = Grid::new()
             .margin(Thickness::new(16.0, 4.0, 16.0, 16.0))
             .row_spacing(10.0)
-            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .rows(rows)
             .children((
                 self.service_bar(context),
-                Border::new().grid_row(1),
-                Border::new().grid_row(2).content(self.error_bar(context)),
+                Border::new().grid_row(if error { 1 } else { 0 }).content(if error { self.error_bar(context) } else { Border::new().into() }),
                 SelectorBar::new()
-                    .grid_row(3)
+                    .grid_row(at(1))
                     .margin(Thickness::new(-12.0, 0.0, 0.0, 0.0))
                     .items(
                         [tr("Přehrávání", "Playing"), tr("Pokročilé", "Advanced"), tr("Log", "Log")]
@@ -943,8 +949,8 @@ impl Component for MainWindow {
                             .collect::<Vec<View>>(),
                     )
                     .on_selected_text_changed(context.callback(|t: Option<Rc<str>>| Msg::Tab(t.map(|t| t.to_string()).unwrap_or_default()))),
-                Border::new().grid_row(4).content(if self.tab == 2 { self.log_view() } else { self.settings_view(context) }),
-                Border::new().grid_row(5).content(if self.tab == 2 { Border::new().into() } else { self.save_bar(context) }),
+                Border::new().grid_row(at(2)).content(if self.tab == 2 { self.log_view() } else { self.settings_view(context) }),
+                Border::new().grid_row(at(3)).content(if self.tab == 2 { Border::new().into() } else { self.save_bar(context) }),
             ));
         let content = Border::new().grid_row(1).content(content);
         let content: View = match self.firewall_dialog {
@@ -1076,7 +1082,8 @@ impl MainWindow {
             .background(Color::argb(0x26, 0x00, 0x78, 0xD4))
             .corner_radius(6.0)
             // its right edge: the buttons end where those of the settings do
-            .padding(Thickness::new(12.0, 6.0, 16.0, 6.0))
+            // as much room all around; its buttons end where the settings' do
+            .padding(Thickness::uniform(12.0))
             .content(
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
@@ -1719,7 +1726,7 @@ impl MainWindow {
         ScrollViewer::new()
             .content(
                 Grid::new()
-                    .margin(Thickness::new(0.0, 0.0, 16.0, 0.0))
+                    .margin(Thickness::new(0.0, 0.0, 12.0, 0.0))
                     .columns([GridLength::Pixel(190.0), GridLength::STAR])
                     .rows(vec![GridLength::Auto; 10])
                     .column_spacing(12.0)
@@ -1781,7 +1788,7 @@ impl MainWindow {
                     .font_size(12.0)
                     .is_text_selection_enabled(true)
                     .text_wrapping(TextWrapping::Wrap)
-                    .margin(Thickness::new(0.0, 0.0, 16.0, 0.0)),
+                    .margin(Thickness::new(0.0, 0.0, 12.0, 0.0)),
             )
             .into()
     }

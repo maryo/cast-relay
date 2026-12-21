@@ -154,7 +154,20 @@ fn works(ffmpeg: &Path, card: &Card) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     hide(&mut cmd);
-    cmd.status().is_ok_and(|s| s.success())
+    // a driver that hangs: the card left out after 10 s
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// NVIDIA's cards as ffmpeg numbers them ("[ GPU #0 - < NVIDIA GeForce
@@ -164,8 +177,16 @@ fn nvidia(ffmpeg: &Path) -> Vec<(u32, String)> {
     cmd.args(["-hide_banner", "-f", "lavfi", "-i", "nullsrc=s=256x256", "-t", "0.1", "-c:v", "h264_nvenc", "-gpu", "list", "-f", "null", "-"])
         .stdin(std::process::Stdio::null());
     hide(&mut cmd);
-    let Ok(out) = cmd.output() else { return Vec::new() };
-    parse_nvidia(&String::from_utf8_lossy(&out.stderr))
+    // (its listing ends at once; a hanging one is left as no card)
+    let Ok(child) = cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn() else { return Vec::new() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(Ok(out)) => parse_nvidia(&String::from_utf8_lossy(&out.stderr)),
+        _ => Vec::new(),
+    }
 }
 
 fn parse_nvidia(text: &str) -> Vec<(u32, String)> {

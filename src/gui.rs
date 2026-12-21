@@ -317,6 +317,23 @@ fn set_window_icon(hwnd: windows::Win32::Foundation::HWND) {
     }
 }
 
+/// A choice box while its choices are still being found: as it looks,
+/// greyed, a ring in place of its arrow.
+fn busy_box(shown: String) -> View {
+    Border::new()
+        .border_brush(ThemeBrush::CardStroke)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(4.0)
+        .background(ThemeBrush::CardBackground)
+        .min_height(32.0)
+        .padding(Thickness::new(11.0, 0.0, 11.0, 0.0))
+        .content(Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
+            TextBlock::new().text(shown).opacity(0.6).vertical_alignment(VerticalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis),
+            ProgressRing::new().grid_column(1).is_active(true).width(16.0).height(16.0).vertical_alignment(VerticalAlignment::Center),
+        )))
+        .into()
+}
+
 /// The system's dialog to pick ffmpeg.exe; None when cancelled.
 fn pick_program(title: &str, start: Option<&std::path::Path>) -> Option<PathBuf> {
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -714,7 +731,10 @@ impl Component for MainWindow {
         me.update(Msg::FfmpegCheckNow(0), context);
         me.ytdlp_task = Some(context.spawn_background(|_| Msg::YtdlpChecked(check_ytdlp())));
         let ffmpeg = crate::tools::ffmpeg(&me.config.ffmpeg);
-        me.cards_task = Some(context.spawn_background(move |_| Msg::Cards(crate::gpu::cards(&ffmpeg))));
+        // for testing the look: CAST_RELAY_CARDS=trying (never done)
+        if std::env::var("CAST_RELAY_CARDS").as_deref() != Ok("trying") {
+            me.cards_task = Some(context.spawn_background(move |_| Msg::Cards(crate::gpu::cards(&ffmpeg))));
+        }
         me.check_firewall(context);
         // for testing the look: CAST_RELAY_FFMPEG=downloading
         if std::env::var("CAST_RELAY_FFMPEG").as_deref() == Ok("downloading") {
@@ -1828,18 +1848,7 @@ impl MainWindow {
                     let picker: View = if searching {
                         let (items, sel) = self.device_items();
                         let shown = sel.and_then(|i| items.get(i).cloned()).unwrap_or_else(|| tr("Hledám zařízení…", "Looking for devices…").to_string());
-                        Border::new()
-                            .border_brush(ThemeBrush::CardStroke)
-                            .border_thickness(Thickness::uniform(1.0))
-                            .corner_radius(4.0)
-                            .background(ThemeBrush::CardBackground)
-                            .min_height(32.0)
-                            .padding(Thickness::new(11.0, 0.0, 11.0, 0.0))
-                            .content(Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
-                                TextBlock::new().text(shown).opacity(0.6).vertical_alignment(VerticalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis),
-                                ProgressRing::new().grid_column(1).is_active(true).width(16.0).height(16.0).vertical_alignment(VerticalAlignment::Center),
-                            )))
-                            .into()
+                        busy_box(shown)
                     } else {
                     ComboBox::new()
                         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -2152,22 +2161,29 @@ impl MainWindow {
                 ))
                 .into(),
             heading(tr("Převod obrazu", "Picture converted by"), 5),
-            ComboBox::new()
-                .grid_row(5)
-                .grid_column(1)
-                .width(SHORT_CHOICE)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .items_source(self.encoder_choices().into_iter().map(|c| c.1).collect::<Vec<_>>())
-                .selected_index(self.encoder_choices().iter().position(|c| c.0 == self.config.video_encoder).or(Some(0)))
-                .on_selection_changed(context.callback(Msg::VideoEncoder))
-                .tip(wrap(
-                    tr(
-                        "Co převádí obraz. Grafická karta převádí několikrát rychleji než procesor a ulehčí mu, hlavně u HEVC. Nabízejí se karty, na kterých převod funguje: NVIDIA, AMD jen pro HEVC, Intel nevyzkoušený. Když karta převádět nemůže, převádí procesor.",
-                        "What converts the picture. A graphics card converts several times as fast as the processor and spares it, HEVC above all. Offered are the cards converting works on: NVIDIA, AMD for HEVC alone, Intel untried. When the card cannot convert, the processor does.",
-                    ),
-                    50,
-                ))
-                .into(),
+            // while the cards are being tried: the box as it is, a ring in
+            // place of its arrow
+            if self.cards.is_none() {
+                let shown = self.encoder_choices().into_iter().find(|c| c.0 == self.config.video_encoder).map(|c| c.1).unwrap_or_default();
+                Border::new().grid_row(5).grid_column(1).width(SHORT_CHOICE).horizontal_alignment(HorizontalAlignment::Left).content(busy_box(shown)).into()
+            } else {
+                ComboBox::new()
+                    .grid_row(5)
+                    .grid_column(1)
+                    .width(SHORT_CHOICE)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .items_source(self.encoder_choices().into_iter().map(|c| c.1).collect::<Vec<_>>())
+                    .selected_index(self.encoder_choices().iter().position(|c| c.0 == self.config.video_encoder).or(Some(0)))
+                    .on_selection_changed(context.callback(Msg::VideoEncoder))
+                    .tip(wrap(
+                        tr(
+                            "Co převádí obraz. Grafická karta převádí několikrát rychleji než procesor a ulehčí mu, hlavně u HEVC. Nabízejí se karty, na kterých převod funguje: NVIDIA, AMD jen pro HEVC, Intel nevyzkoušený. Když karta převádět nemůže, převádí procesor.",
+                            "What converts the picture. A graphics card converts several times as fast as the processor and spares it, HEVC above all. Offered are the cards converting works on: NVIDIA, AMD for HEVC alone, Intel untried. When the card cannot convert, the processor does.",
+                        ),
+                        50,
+                    ))
+                    .into()
+            },
             heading(tr("Datový tok do zařízení", "Data rate to the device"), 6),
             ComboBox::new()
                 .grid_row(6)

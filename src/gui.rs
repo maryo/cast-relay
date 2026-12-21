@@ -88,9 +88,36 @@ pub struct Input {
 pub fn run(config: Option<PathBuf>) -> anyhow::Result<()> {
     hide_console();
     set_language();
-    let policy = WindowPolicy::new().client_size(720.0, 640.0).minimum_client_size(560.0, 420.0);
+    let (w, h) = window_size(800.0, 780.0);
+    let policy = WindowPolicy::new().client_size(w, h).minimum_client_size(560.0, 420.0);
     App::run_component_with_policy::<MainWindow>(Input { config }, policy)
         .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))
+}
+
+/// The window's size: all of it shown, within the screen's work area (its
+/// size without the taskbar, less the title bar and some room).
+fn window_size(width: f64, height: f64) -> (f64, f64) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, value: *mut Rect, ini: u32) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    let mut r = Rect::default();
+    // SPI_GETWORKAREA
+    if unsafe { SystemParametersInfoW(0x30, 0, &mut r, 0) } == 0 {
+        return (width, height.min(700.0));
+    }
+    let scale = f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0;
+    let (aw, ah) = (f64::from(r.right - r.left) / scale, f64::from(r.bottom - r.top) / scale);
+    (width.min(aw - 40.0), height.min(ah - 80.0))
 }
 
 /// Started from Explorer or by a double click, the console window would
@@ -125,6 +152,46 @@ const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
 /// Containers offered, as config.json has them.
 const CONTAINERS: [&str; 2] = ["matroska", "mpegts"];
 
+/// Languages offered: ISO 639-1 codes, their names.
+const LANGUAGES: [(&str, &str, &str); 20] = [
+    ("cs", "Čeština", "Czech"),
+    ("sk", "Slovenština", "Slovak"),
+    ("en", "Angličtina", "English"),
+    ("de", "Němčina", "German"),
+    ("fr", "Francouzština", "French"),
+    ("es", "Španělština", "Spanish"),
+    ("it", "Italština", "Italian"),
+    ("pl", "Polština", "Polish"),
+    ("hu", "Maďarština", "Hungarian"),
+    ("ru", "Ruština", "Russian"),
+    ("uk", "Ukrajinština", "Ukrainian"),
+    ("pt", "Portugalština", "Portuguese"),
+    ("nl", "Nizozemština", "Dutch"),
+    ("sv", "Švédština", "Swedish"),
+    ("da", "Dánština", "Danish"),
+    ("fi", "Finština", "Finnish"),
+    ("tr", "Turečtina", "Turkish"),
+    ("ja", "Japonština", "Japanese"),
+    ("ko", "Korejština", "Korean"),
+    ("zh", "Čínština", "Chinese"),
+];
+
+/// A language's name, its code when not offered.
+fn language_name(code: &str) -> String {
+    let p = crate::subtitles::primary(code);
+    LANGUAGES.iter().find(|l| l.0 == p).map(|l| tr(l.1, l.2).to_string()).unwrap_or_else(|| code.to_string())
+}
+
+/// Which list of languages.
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    Audio,
+    Subtitles,
+}
+
+/// The width of the service's buttons.
+const SERVICE_BUTTON: f64 = 112.0;
+
 /// The log's last lines shown.
 const LOG_LINES: usize = 400;
 
@@ -149,8 +216,8 @@ enum Msg {
     MaxHeight(Option<usize>),
     SourceHeight(Option<usize>),
     OriginalAudio(bool),
-    AudioLanguages(String),
-    SubtitleLanguages(String),
+    AddLanguage(Which, Option<usize>),
+    RemoveLanguage(Which, String),
     AutomaticSubtitles(bool),
     Container(Option<usize>),
     BurnIn(bool),
@@ -176,19 +243,16 @@ struct MainWindow {
     path: PathBuf,
     saved: Config,
     config: Config,
-    audio_languages: String,
-    subtitle_languages: String,
+    audio_languages: Vec<String>,
+    subtitle_languages: Vec<String>,
     port: String,
     devices: Vec<Device>,
     search_task: Option<ComponentTask>,
 }
 
-fn languages(v: &[String]) -> String {
-    v.join(", ")
-}
-
-fn parse_languages(s: &str) -> Vec<String> {
-    s.split([',', ' ', ';']).map(str::trim).filter(|l| !l.is_empty()).map(str::to_lowercase).collect()
+/// The languages offered that aren't in the list, to add.
+fn remaining(list: &[String]) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+    LANGUAGES.iter().filter(|l| !list.iter().any(|c| crate::subtitles::primary(c) == l.0)).collect()
 }
 
 impl MainWindow {
@@ -197,8 +261,8 @@ impl MainWindow {
             self.error = Some(format!("{e:#}"));
             Config::default()
         });
-        self.audio_languages = languages(&config.preferred_audio_languages);
-        self.subtitle_languages = languages(&config.preferred_subtitle_languages);
+        self.audio_languages = config.preferred_audio_languages.clone();
+        self.subtitle_languages = config.preferred_subtitle_languages.clone();
         self.port = config.port.to_string();
         self.saved = config.clone();
         self.config = config;
@@ -208,8 +272,8 @@ impl MainWindow {
     /// The form as a config; None while the port is not a number.
     fn edited(&self) -> Option<Config> {
         let mut c = self.config.clone();
-        c.preferred_audio_languages = parse_languages(&self.audio_languages);
-        c.preferred_subtitle_languages = parse_languages(&self.subtitle_languages);
+        c.preferred_audio_languages = self.audio_languages.clone();
+        c.preferred_subtitle_languages = self.subtitle_languages.clone();
         c.port = self.port.trim().parse().ok().filter(|p| *p > 0)?;
         if c.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
             c.name = None;
@@ -304,8 +368,8 @@ impl Component for MainWindow {
             path: PathBuf::new(),
             saved: Config::default(),
             config: Config::default(),
-            audio_languages: String::new(),
-            subtitle_languages: String::new(),
+            audio_languages: Vec::new(),
+            subtitle_languages: Vec::new(),
             port: String::new(),
             devices: Vec::new(),
             search_task: None,
@@ -389,8 +453,17 @@ impl Component for MainWindow {
                 }
             }
             Msg::OriginalAudio(v) => self.config.prefer_original_audio = v,
-            Msg::AudioLanguages(s) => self.audio_languages = s,
-            Msg::SubtitleLanguages(s) => self.subtitle_languages = s,
+            Msg::AddLanguage(which, Some(i)) => {
+                let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
+                if let Some(l) = remaining(list).get(i) {
+                    list.push(l.0.to_string());
+                }
+            }
+            Msg::AddLanguage(_, None) => {}
+            Msg::RemoveLanguage(which, code) => {
+                let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
+                list.retain(|c| *c != code);
+            }
             Msg::AutomaticSubtitles(v) => self.config.automatic_subtitles = v,
             Msg::Container(i) => {
                 if let Some(c) = i.and_then(|i| CONTAINERS.get(i)) {
@@ -469,15 +542,20 @@ impl MainWindow {
     /// The service: its state and what can be done with it.
     fn service_bar(&self, context: &ViewContext<Self>) -> View {
         let button = |text: &'static str, action: &'static str, accent: bool| -> View {
-            let mut b = Button::new().content(text).is_enabled(self.busy.is_none()).on_click(context.callback(move |()| Msg::Service(action)));
+            // all as wide, whichever are shown
+            let mut b = Button::new()
+                .min_width(SERVICE_BUTTON)
+                .content(text)
+                .is_enabled(self.busy.is_none())
+                .on_click(context.callback(move |()| Msg::Service(action)));
             if accent {
                 b = b.style(ButtonStyle::Accent);
             }
             b.into()
         };
-        let (glyph, text): (&str, String) = match (self.busy, self.state) {
+        let (severity, title, text): (InfoBarSeverity, &str, &str) = match (self.busy, self.state) {
             (Some(a), _) => (
-                "",
+                InfoBarSeverity::Informational,
                 match a {
                     "install" => tr("Instaluji službu…", "Installing the service…"),
                     "uninstall" => tr("Odinstalovávám službu…", "Uninstalling the service…"),
@@ -485,30 +563,33 @@ impl MainWindow {
                     "stop" => tr("Zastavuji službu…", "Stopping the service…"),
                     "restart" => tr("Restartuji službu…", "Restarting the service…"),
                     _ => tr("Ukládám…", "Saving…"),
-                }
-                .to_string(),
+                },
+                "",
             ),
-            (None, Some(State::Running)) => ("\u{E73E}", tr("Služba běží: Cast Relay přijímá casty.", "The service is running: Cast Relay receives casts.").into()),
-            (None, Some(State::Stopped)) => ("\u{E769}", tr("Služba je zastavená.", "The service is stopped.").into()),
-            (None, Some(State::Starting)) => ("", tr("Služba se spouští…", "The service is starting…").into()),
-            (None, Some(State::Stopping)) => ("", tr("Služba se zastavuje…", "The service is stopping…").into()),
+            (None, Some(State::Running)) => (
+                InfoBarSeverity::Success,
+                tr("Služba běží", "The service is running"),
+                tr("Na zařízení jde posílat videa z YouTube.", "Videos can be sent from YouTube to the device."),
+            ),
+            (None, Some(State::Stopped)) => (
+                InfoBarSeverity::Warning,
+                tr("Služba je zastavená", "The service is stopped"),
+                tr("Videa na zařízení posílat nejde.", "Videos can't be sent to the device."),
+            ),
+            (None, Some(State::Starting)) => (InfoBarSeverity::Informational, tr("Služba se spouští…", "The service is starting…"), ""),
+            (None, Some(State::Stopping)) => (InfoBarSeverity::Informational, tr("Služba se zastavuje…", "The service is stopping…"), ""),
             (None, Some(State::NotInstalled)) => (
-                "\u{E946}",
+                InfoBarSeverity::Informational,
+                tr("Služba není nainstalovaná", "The service is not installed"),
                 tr(
-                    "Služba není nainstalovaná: Cast Relay běží jen, když ho spustíte.",
-                    "The service is not installed: Cast Relay runs only when you start it.",
-                )
-                .into(),
+                    "Cast Relay neběží na pozadí, videa na zařízení posílat nejde.",
+                    "Cast Relay doesn't run in the background, videos can't be sent to the device.",
+                ),
             ),
-            (None, None) => ("\u{E783}", tr("Stav služby se nepodařilo zjistit.", "The service's state is unknown.").into()),
-        };
-        let icon: View = if glyph.is_empty() {
-            ProgressRing::new().is_active(true).width(16.0).height(16.0).into()
-        } else {
-            FontIcon::new().glyph(glyph).font_size(16.0).into()
+            (None, None) => (InfoBarSeverity::Error, tr("Stav služby se nepodařilo zjistit", "The service's state is unknown"), ""),
         };
         let buttons: Vec<View> = match self.state {
-            _ if self.busy.is_some() => Vec::new(),
+            _ if self.busy.is_some() => vec![ProgressRing::new().is_active(true).width(20.0).height(20.0).into()],
             Some(State::NotInstalled) => vec![button(tr("Nainstalovat", "Install"), "install", true)],
             Some(State::Running) => vec![
                 button(tr("Restartovat", "Restart"), "restart", false),
@@ -518,17 +599,19 @@ impl MainWindow {
             Some(State::Stopped) => vec![button(tr("Spustit", "Start"), "start", true), button(tr("Odinstalovat", "Uninstall"), "uninstall", false)],
             _ => Vec::new(),
         };
-        Border::new()
-            .padding(Thickness::new(14.0, 10.0, 10.0, 10.0))
-            .corner_radius(6.0)
-            .background(Color::argb(0x18, 0x80, 0x80, 0x80))
-            .content(
-                Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(12.0).children((
-                    Border::new().vertical_alignment(VerticalAlignment::Center).content(icon),
-                    TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-                    StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(8.0).children(buttons),
-                )),
-            )
+        // the bar, its buttons beside it
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                InfoBar::new().is_open(true).is_closable(false).severity(severity).title(title).message(text),
+                StackPanel::new()
+                    .grid_column(1)
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .children(buttons),
+            ))
             .tip(wrap(
                 tr(
                     "Služba Windows „Cast Relay“ běží na pozadí od startu počítače, i když toto okno nikdo neotevře. Instalace si řekne o práva správce, přidá výjimku do firewallu a nastavení odtud převezme.",
@@ -536,6 +619,38 @@ impl MainWindow {
                 ),
                 60,
             ))
+    }
+
+    /// The languages of a list, each removable, and a list to add one more.
+    fn language_picker(&self, which: Which, context: &ViewContext<Self>) -> View {
+        let list = if which == Which::Audio { &self.audio_languages } else { &self.subtitle_languages };
+        let mut children: Vec<View> = list
+            .iter()
+            .map(|code| -> View {
+                let c = code.clone();
+                Button::new()
+                    .padding(Thickness::new(10.0, 4.0, 8.0, 5.0))
+                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        TextBlock::new().text(language_name(code)).vertical_alignment(VerticalAlignment::Center),
+                        FontIcon::new().glyph("\u{E711}").font_size(10.0).vertical_alignment(VerticalAlignment::Center),
+                    )))
+                    .on_click(context.callback(move |()| Msg::RemoveLanguage(which, c.clone())))
+                    .tip(tr("Odebrat", "Remove"))
+            })
+            .collect();
+        let rest = remaining(list);
+        if !rest.is_empty() {
+            children.push(
+                ComboBox::new()
+                    .min_width(150.0)
+                    .placeholder_text(tr("Přidat jazyk…", "Add a language…"))
+                    .items_source(rest.iter().map(|l| tr(l.1, l.2).to_string()).collect::<Vec<_>>())
+                    .selected_index(None)
+                    .on_selection_changed(context.callback(move |i: Option<usize>| Msg::AddLanguage(which, i)))
+                    .into(),
+            );
+        }
+        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(children).into()
     }
 
     fn error_bar(&self, context: &ViewContext<Self>) -> View {
@@ -595,7 +710,7 @@ impl MainWindow {
                         .on_click(context.callback(|()| Msg::Search)),
                 ))
                 .into(),
-            heading(tr("Název", "Name"), 1),
+            heading(tr("Zobrazovaný název", "Name shown"), 1),
             TextBox::new()
                 .grid_row(1)
                 .grid_column(1)
@@ -604,13 +719,13 @@ impl MainWindow {
                 .on_text_changed(context.callback(|t: Rc<str>| Msg::Name(t.to_string())))
                 .tip(wrap(
                     tr(
-                        "Jak se Cast Relay ukáže v seznamu zařízení, když castujete (třeba v aplikaci YouTube). Prázdné: název zařízení a za ním (Cast Relay).",
-                        "How Cast Relay shows in the list of devices to cast to (in the YouTube app, for example). Empty: the device's name, (Cast Relay) after it.",
+                        "Jak se Cast Relay ukáže v nabídce zařízení, na která jde video poslat (třeba v aplikaci YouTube). Prázdné: název zařízení a za ním (Cast Relay).",
+                        "How Cast Relay shows among the devices a video can be sent to (in the YouTube app, for example). Empty: the device's name, (Cast Relay) after it.",
                     ),
                     50,
                 ))
                 .into(),
-            heading(tr("Výška obrazu", "Picture height"), 2),
+            heading(tr("Rozlišení obrazu", "Picture resolution"), 2),
             ComboBox::new()
                 .grid_row(2)
                 .grid_column(1)
@@ -619,7 +734,7 @@ impl MainWindow {
                 .on_selection_changed(context.callback(Msg::MaxHeight))
                 .tip(wrap(tr("Rozlišení videa pro zařízení; vyšší se zmenší.", "The video's resolution for the device; higher ones are scaled down."), 50))
                 .into(),
-            heading(tr("Nejvyšší zdroj", "Highest source"), 3),
+            heading(tr("Stahovat nejvýš", "Download at most"), 3),
             ComboBox::new()
                 .grid_row(3)
                 .grid_column(1)
@@ -628,8 +743,8 @@ impl MainWindow {
                 .on_selection_changed(context.callback(Msg::SourceHeight))
                 .tip(wrap(
                     tr(
-                        "Nejvyšší rozlišení, které se z YouTube stáhne. Vyšší než výška obrazu se zmenší a má víc detailů (YouTube má nad 1080p lepší kódování).",
-                        "The highest resolution fetched from YouTube. Above the picture height it is scaled down, with more detail (YouTube codes it better above 1080p).",
+                        "Nejvyšší rozlišení, které se z YouTube stáhne. Vyšší než rozlišení obrazu se zmenší a má víc detailů (YouTube má nad 1080p lepší kódování).",
+                        "The highest resolution fetched from YouTube. Above the picture resolution it is scaled down, with more detail (YouTube codes it better above 1080p).",
                     ),
                     50,
                 ))
@@ -650,31 +765,27 @@ impl MainWindow {
                 ))
                 .into(),
             heading(tr("Další zvukové stopy", "More audio tracks"), 5),
-            TextBox::new()
+            Border::new()
                 .grid_row(5)
                 .grid_column(1)
-                .text(self.audio_languages.as_str())
-                .placeholder_text("cs, en")
-                .on_text_changed(context.callback(|t: Rc<str>| Msg::AudioLanguages(t.to_string())))
+                .content(self.language_picker(Which::Audio, context))
                 .tip(wrap(
                     tr(
-                        "Jazyky zvukových stop, které se přidají, když je video má (kódy jako cs, en). Přepínají se na zařízení.",
-                        "Languages of audio tracks added when the video has them (codes such as cs, en). They are switched on the device.",
+                        "Zvukové stopy v těchto jazycích se přidají k původní, když je video má (třeba dabing). Přepínají se na zařízení.",
+                        "Audio tracks in these languages are added to the original one when the video has them (dubs, for example). They are switched on the device.",
                     ),
                     50,
                 ))
                 .into(),
             heading(tr("Titulky", "Subtitles"), 6),
-            TextBox::new()
+            Border::new()
                 .grid_row(6)
                 .grid_column(1)
-                .text(self.subtitle_languages.as_str())
-                .placeholder_text("cs, en")
-                .on_text_changed(context.callback(|t: Rc<str>| Msg::SubtitleLanguages(t.to_string())))
+                .content(self.language_picker(Which::Subtitles, context))
                 .tip(wrap(
                     tr(
-                        "Jazyky titulků v pořadí, jak je chcete (kódy jako cs, en). Prázdné: žádné. Titulky vybrané při castování mají přednost.",
-                        "Subtitle languages in the order wanted (codes such as cs, en). Empty: none. Subtitles chosen when casting come first.",
+                        "Titulky v těchto jazycích, v tomto pořadí: zapnou se první, které video má, ostatní jdou zapnout na zařízení. Žádný jazyk: bez titulků. Titulky vybrané v aplikaci, ze které video posíláte, mají přednost.",
+                        "Subtitles in these languages, in this order: the first the video has are on, the others can be switched to on the device. No language: no subtitles. Subtitles chosen in the app the video is sent from come first.",
                     ),
                     50,
                 ))
@@ -687,8 +798,8 @@ impl MainWindow {
                 .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::AutomaticSubtitles(v.unwrap_or(false))))
                 .tip(wrap(
                     tr(
-                        "Rozpoznaná řeč, když video nemá vlastní titulky v žádném z jazyků. Bývají nepřesné a se zvukovými poznámkami („[hudba]“).",
-                        "Recognized speech when the video has no own subtitles in any of the languages. Often wrong, with sound notes (“[music]”).",
+                        "Titulky z rozpoznané řeči, když video nemá vlastní titulky v žádném z jazyků. Bývají nepřesné a se zvukovými poznámkami („[hudba]“). Strojově přeložené titulky YouTube nevydá.",
+                        "Subtitles from recognized speech when the video has no own subtitles in any of the languages. Often wrong, with sound notes (“[music]”). YouTube gives no machine translations.",
                     ),
                     50,
                 ))
@@ -697,16 +808,25 @@ impl MainWindow {
             ComboBox::new()
                 .grid_row(8)
                 .grid_column(1)
+                .horizontal_alignment(HorizontalAlignment::Stretch)
                 .items_source(vec![
-                    tr("Matroska (titulky a zvuk se přepínají na zařízení)", "Matroska (subtitles and audio switched on the device)").to_string(),
-                    "MPEG-TS".to_string(),
+                    tr(
+                        "Matroska: titulky i zvukové stopy se přepínají na zařízení (doporučeno)",
+                        "Matroska: subtitles and audio tracks switched on the device (recommended)",
+                    )
+                    .to_string(),
+                    tr(
+                        "MPEG-TS: pro zařízení, která Matrosku nepřehrají (titulky nejdou přepínat)",
+                        "MPEG-TS: for devices that don't play Matroska (subtitles can't be switched)",
+                    )
+                    .to_string(),
                 ])
                 .selected_index(CONTAINERS.iter().position(|c| *c == self.config.container))
                 .on_selection_changed(context.callback(Msg::Container))
                 .tip(wrap(
                     tr(
-                        "Matroska nese titulky v sobě, takže je zařízení umí zapnout, vypnout a přepnout. MPEG-TS je pro zařízení, která Matrosku nepřehrají.",
-                        "Matroska carries the subtitles in it, so the device switches them on, off and between languages. MPEG-TS is for devices that don't play Matroska.",
+                        "Formát videa posílaného do zařízení. Matroska nese titulky v sobě, takže je zařízení umí zapnout, vypnout a přepnout. MPEG-TS přehraje skoro každé zařízení, titulky ale jen vypálené do obrazu (volba níže) nebo jako soubor, pokud ho zařízení umí načíst.",
+                        "The format of the video sent to the device. Matroska carries the subtitles in it, so the device switches them on, off and between languages. Nearly any device plays MPEG-TS, but subtitles only burnt into the picture (below) or as a file, if the device takes one.",
                     ),
                     50,
                 ))

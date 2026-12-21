@@ -168,6 +168,17 @@ pub fn info(url: &str) -> anyhow::Result<Value> {
     serde_json::from_slice(&out.stdout).context("yt-dlp's JSON")
 }
 
+/// The YouTube video ID of a URL (watch?v=, youtu.be/, shorts/), or the
+/// string itself.
+pub fn video_id(s: &str) -> String {
+    for (k, end) in [("v=", '&'), ("youtu.be/", '?'), ("/shorts/", '?')] {
+        if let Some(i) = s.find(k) {
+            return s[i + k.len()..].split(end).next().unwrap_or("").to_string();
+        }
+    }
+    s.to_string()
+}
+
 /// A URL for a video given as a URL or a YouTube video ID.
 pub fn video_url(s: &str) -> String {
     if !s.contains("://") && s.len() == 11 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -219,6 +230,13 @@ mod tests {
         let c = choose(&info, 1080).unwrap();
         assert_eq!(c.video.format_id, "hls-720"); // HLS first, even lower
         assert!(c.audio.is_none());
+    }
+
+    #[test]
+    fn ids_of_urls() {
+        assert_eq!(video_id("https://www.youtube.com/watch?v=cUQvkUT5JJs&t=5"), "cUQvkUT5JJs");
+        assert_eq!(video_id("https://youtu.be/cUQvkUT5JJs?si=x"), "cUQvkUT5JJs");
+        assert_eq!(video_id("cUQvkUT5JJs"), "cUQvkUT5JJs");
     }
 
     #[test]

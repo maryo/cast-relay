@@ -27,6 +27,8 @@ pub struct Options {
     pub port: u16,
     pub ffmpeg: String,
     pub max_height: u32,
+    /// A video to play at the start, and from when (seconds).
+    pub play: Option<(String, f64)>,
 }
 
 /// YouTube's player states, as the phones expect them.
@@ -412,6 +414,13 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
             }
         }
     });
+
+    if let Some((video, at)) = ctx.opts.play.clone() {
+        let id = ytdlp::video_id(&video);
+        if let Err(e) = ctx.play(&id, "", "", at) {
+            eprintln!("playing {video}: {e:#}");
+        }
+    }
 
     // the renderer's state
     let c = ctx.clone();

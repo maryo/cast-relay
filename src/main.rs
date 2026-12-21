@@ -76,6 +76,12 @@ enum Command {
         port: u16,
         #[arg(long, default_value = "ffmpeg")]
         ffmpeg: String,
+        /// A video to play at the start (URL or YouTube ID).
+        #[arg(long)]
+        play: Option<String>,
+        /// From when to play it (H:MM:SS, MM:SS or seconds).
+        #[arg(long, default_value = "0")]
+        at: String,
     },
     /// Serve a video's stream without playing it anywhere (for testing).
     Serve {
@@ -203,9 +209,10 @@ fn main() -> anyhow::Result<()> {
             println!("playing on {r}");
         }
         Command::Cast { renderer, max_height, port, ffmpeg, video } => cast(&agent, &renderer, max_height, port, ffmpeg, &video)?,
-        Command::Receive { renderer, name, max_height, port, ffmpeg } => {
+        Command::Receive { renderer, name, max_height, port, ffmpeg, play, at } => {
             let r = renderer::find(&agent, &renderer)?;
-            receiver::run(r, receiver::Options { name, port, ffmpeg, max_height })?
+            let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
+            receiver::run(r, receiver::Options { name, port, ffmpeg, max_height, play: play.map(|p| (p, at)) })?
         }
         Command::Serve { max_height, port, ffmpeg, video } => {
             let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, max_height)?;

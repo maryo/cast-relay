@@ -303,6 +303,10 @@ fn pick_program(title: &str, start: Option<&std::path::Path>) -> Option<PathBuf>
 /// The width of the buttons on the right (Uninstall, Firewall…, Look again,
 /// Browse…): one right edge, one width.
 const RIGHT_BUTTON: f64 = 120.0;
+/// The room inside the strips; the settings' right edge as theirs (the
+/// buttons end on one line).
+const STRIP_PADDING: f64 = 8.0;
+
 /// The width of the short choices (resolutions, the log, the networks).
 const SHORT_CHOICE: f64 = 260.0;
 
@@ -1049,10 +1053,9 @@ impl MainWindow {
                 .children(buttons)
                 .into(),
         ];
-        // the strips' look (CAST_RELAY_STRIP for trying: "neutral", "two";
-        // else one blue strip)
-        let variant = std::env::var("CAST_RELAY_STRIP").unwrap_or_default();
-        let two = variant == "two";
+        // two strips: the service's (a neutral card: stopped is no fault) and
+        // the firewall's (blue when it lets Cast Relay in, red when not)
+        let two = true;
         let restart_row = if two { 1 } else { 2 };
         let mut service_rows = vec![GridLength::Auto];
         // settings saved, the service not restarted yet: offered (as dms's window)
@@ -1095,7 +1098,7 @@ impl MainWindow {
         let blue = Color::argb(0x26, 0x00, 0x78, 0xD4);
         let red = Color::argb(0x2E, 0xC4, 0x2B, 0x1C);
         let strip = |content: Grid, background: Option<Color>| {
-            let b = Border::new().corner_radius(6.0).padding(Thickness::uniform(12.0)).content(content);
+            let b = Border::new().corner_radius(6.0).padding(Thickness::uniform(STRIP_PADDING)).content(content);
             match background {
                 Some(c) => b.background(c),
                 // neutral: a card, as Windows' Settings have
@@ -1103,8 +1106,6 @@ impl MainWindow {
             }
         };
         let view: View = if two {
-            // each its own strip, coloured by how it is: blue fine, red not
-            let service_ok = self.busy.is_some() || self.state == Some(State::Running);
             let firewall_ok = match &self.firewall {
                 None => true,
                 Some(Err(_)) => false,
@@ -1113,14 +1114,14 @@ impl MainWindow {
             StackPanel::new()
                 .spacing(8.0)
                 .children((
-                    strip(grid(rows, service_rows), Some(if service_ok { blue } else { red })),
+                    strip(grid(rows, service_rows), None),
                     strip(grid(self.firewall_line(context, 0), vec![GridLength::Auto]), Some(if firewall_ok { blue } else { red })),
                 ))
                 .into()
         } else {
             rows.extend(self.firewall_line(context, 1));
             service_rows.insert(1, GridLength::Auto);
-            strip(grid(rows, service_rows), if variant == "neutral" { None } else { Some(blue) }).into()
+            strip(grid(rows, service_rows), Some(blue)).into()
         };
         Border::new()
             .content(view)
@@ -1758,7 +1759,7 @@ impl MainWindow {
         ScrollViewer::new()
             .content(
                 Grid::new()
-                    .margin(Thickness::new(0.0, 0.0, 12.0, 0.0))
+                    .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0))
                     .columns([GridLength::Pixel(190.0), GridLength::STAR])
                     .rows(vec![GridLength::Auto; 10])
                     .column_spacing(12.0)
@@ -1820,7 +1821,7 @@ impl MainWindow {
                     .font_size(12.0)
                     .is_text_selection_enabled(true)
                     .text_wrapping(TextWrapping::Wrap)
-                    .margin(Thickness::new(0.0, 0.0, 12.0, 0.0)),
+                    .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0)),
             )
             .into()
     }

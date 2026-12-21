@@ -47,6 +47,12 @@ trait WrappedTip: TooltipExt {
 
 impl<T: TooltipExt> WrappedTip for T {}
 
+/// A check box's text: on the line of the names on the left (WinUI sets it
+/// a pixel higher than other controls' text).
+fn checkbox_text(text: &str) -> TextBlock {
+    TextBlock::new().text(text).margin(Thickness::new(0.0, 1.0, 0.0, 0.0))
+}
+
 /// Wraps a tooltip's text at about `width` characters.
 fn wrap(text: &str, width: usize) -> String {
     let mut out = String::new();
@@ -277,6 +283,9 @@ fn pick_program(title: &str, start: Option<&std::path::Path>) -> Option<PathBuf>
     };
     run().ok().flatten()
 }
+
+/// The width of the strip's rightmost buttons (Uninstall, Firewall…).
+const RIGHT_BUTTON: f64 = 110.0;
 
 /// The log's last lines shown.
 const LOG_LINES: usize = 400;
@@ -797,7 +806,7 @@ impl Component for MainWindow {
             .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
             .children((
                 self.service_bar(context),
-                Border::new().grid_row(1).content(self.firewall_line(context)),
+                Border::new().grid_row(1),
                 Border::new().grid_row(2).content(self.error_bar(context)),
                 SelectorBar::new()
                     .grid_row(3)
@@ -826,7 +835,13 @@ impl MainWindow {
     /// The service: its state and what can be done with it.
     fn service_bar(&self, context: &ViewContext<Self>) -> View {
         let button = |text: &'static str, action: &'static str, accent: bool| -> View {
-            let mut b = Button::new().content(text).is_enabled(self.busy.is_none()).on_click(context.callback(move |()| Msg::Service(action)));
+            // the rightmost as wide as the firewall's under it
+            let width = if action == "uninstall" || action == "install" { RIGHT_BUTTON } else { 0.0 };
+            let mut b = Button::new()
+                .min_width(width)
+                .content(text)
+                .is_enabled(self.busy.is_none())
+                .on_click(context.callback(move |()| Msg::Service(action)));
             if accent {
                 b = b.style(ButtonStyle::Accent);
             }
@@ -877,17 +892,32 @@ impl MainWindow {
             _ => Vec::new(),
         };
         // a light blue strip, as Episodist's: the icon, the text (wrapped,
-        // never under the buttons), the buttons in it on the right
+        // never under the buttons), the buttons in it on the right; the
+        // firewall's line under it (as dms's window has them)
+        let mut rows: Vec<View> = vec![
+            Border::new().vertical_alignment(VerticalAlignment::Center).content(icon).into(),
+            TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center).into(),
+            StackPanel::new()
+                .grid_column(2)
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .vertical_alignment(VerticalAlignment::Center)
+                .children(buttons)
+                .into(),
+        ];
+        rows.extend(self.firewall_line(context));
         Border::new()
             .background(Color::argb(0x26, 0x00, 0x78, 0xD4))
             .corner_radius(6.0)
             .padding(Thickness::new(12.0, 6.0, 8.0, 6.0))
             .content(
-                Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(10.0).children((
-                    Border::new().vertical_alignment(VerticalAlignment::Center).content(icon),
-                    TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
-                    StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(8.0).vertical_alignment(VerticalAlignment::Center).children(buttons),
-                )),
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .rows([GridLength::Auto, GridLength::Auto])
+                    .column_spacing(10.0)
+                    .row_spacing(6.0)
+                    .children(rows),
             )
             .tip(wrap(
                 tr(
@@ -924,7 +954,7 @@ impl MainWindow {
     }
 
     /// What the firewall does to Cast Relay, and a button to change it.
-    fn firewall_line(&self, context: &ViewContext<Self>) -> View {
+    fn firewall_line(&self, context: &ViewContext<Self>) -> Vec<View> {
         let (glyph, color, text, tip, button): (&str, Brush, String, String, Option<&str>) = match &self.firewall {
             None => ("\u{E895}", ThemeBrush::AccentText.into(), tr("Zjišťuji, co dělá firewall…", "Finding out what the firewall does…").into(), String::new(), None),
             Some(Err(e)) => ("\u{E783}", ThemeBrush::SystemCritical.into(), tr("Nastavení firewallu nejde zjistit.", "The firewall's settings can't be read.").into(), e.clone(), None),
@@ -954,25 +984,41 @@ impl MainWindow {
                         button,
                     )
                 } else {
-                    ("\u{E73E}", Color::rgb(0x2E, 0x9E, 0x44).into(), format!("{} {here}.", tr("Firewall pouští Cast Relay v této", "The firewall lets Cast Relay in on this")), tip, button)
+                    ("\u{E73E}", Color::rgb(0x2E, 0x9E, 0x44).into(), format!("{} {here}.", tr("Firewall povoluje Cast Relay v této", "The firewall allows Cast Relay on this")), tip, button)
                 }
             }
         };
-        let mut children: Vec<View> = vec![
-            FontIcon::new().glyph(glyph).font_size(14.0).foreground(color).vertical_alignment(VerticalAlignment::Center).into(),
-            TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center).into(),
+        let mut cells: Vec<View> = vec![
+            FontIcon::new()
+                .grid_row(1)
+                .glyph(glyph)
+                .font_size(16.0)
+                .foreground(color)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into(),
+            TextBlock::new()
+                .grid_row(1)
+                .grid_column(1)
+                .text(text)
+                .text_wrapping(TextWrapping::Wrap)
+                .vertical_alignment(VerticalAlignment::Center)
+                .tip(wrap(&tip, 60)),
         ];
         if self.firewall_busy {
-            children.push(ProgressRing::new().grid_column(2).is_active(true).width(16.0).height(16.0).into());
+            cells.push(ProgressRing::new().grid_row(1).grid_column(2).is_active(true).width(16.0).height(16.0).horizontal_alignment(HorizontalAlignment::Right).into());
         } else if let Some(b) = button {
-            children.push(Button::new().grid_column(2).content(b).on_click(context.callback(|()| Msg::FirewallOpen)).into());
+            cells.push(
+                Button::new()
+                    .grid_row(1)
+                    .grid_column(2)
+                    .min_width(RIGHT_BUTTON)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .content(b)
+                    .on_click(context.callback(|()| Msg::FirewallOpen))
+                    .into(),
+            );
         }
-        Grid::new()
-            .margin(Thickness::new(14.0, 0.0, 8.0, 0.0))
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-            .column_spacing(10.0)
-            .children(children)
-            .tip(wrap(&tip, 60))
+        cells
     }
 
     /// The networks to let Cast Relay in on, as dms's window asks.
@@ -1117,12 +1163,15 @@ impl MainWindow {
     }
 
     fn settings_view(&self, context: &ViewContext<Self>) -> View {
+        // the names on the left: a pixel higher than centred, on the line
+        // of the text in the controls beside them
         let heading = |t: &'static str, row: i32| -> View {
             TextBlock::new()
                 .grid_row(row)
                 .text(t)
                 .horizontal_alignment(HorizontalAlignment::Right)
                 .vertical_alignment(VerticalAlignment::Center)
+                .margin(Thickness::new(0.0, 0.0, 0.0, 2.0))
                 .into()
         };
         let (device_items, device_selected) = self.device_items();
@@ -1218,7 +1267,7 @@ impl MainWindow {
                 .grid_row(4)
                 .grid_column(1)
                 .is_checked(self.config.prefer_original_audio)
-                .content(tr("Původní zvuk jako výchozí", "The original audio first"))
+                .content(checkbox_text(tr("Původní zvuk jako výchozí", "The original audio first")))
                 .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::OriginalAudio(v.unwrap_or(false))))
                 .tip(wrap(
                     tr(
@@ -1258,7 +1307,7 @@ impl MainWindow {
                 .grid_row(7)
                 .grid_column(1)
                 .is_checked(self.config.automatic_subtitles)
-                .content(tr("Automatické titulky YouTube", "YouTube's automatic subtitles"))
+                .content(checkbox_text(tr("Automatické titulky YouTube", "YouTube's automatic subtitles")))
                 .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::AutomaticSubtitles(v.unwrap_or(false))))
                 .tip(wrap(
                     tr(
@@ -1299,7 +1348,7 @@ impl MainWindow {
                 .grid_row(9)
                 .grid_column(1)
                 .is_checked(self.config.burn_in_subtitles)
-                .content(tr("Vypálit titulky do obrazu", "Burn the subtitles into the picture"))
+                .content(checkbox_text(tr("Vypálit titulky do obrazu", "Burn the subtitles into the picture")))
                 .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::BurnIn(v.unwrap_or(false))))
                 .tip(wrap(
                     tr(

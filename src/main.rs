@@ -50,9 +50,14 @@ enum Command {
     Cast {
         #[arg(short, long)]
         renderer: String,
-        /// The highest video height to take.
+        /// The height of the video on the renderer: a higher source is scaled
+        /// down to it.
         #[arg(long, default_value_t = 1080)]
         max_height: u32,
+        /// The highest source to take: above max-height YouTube's VP9 and
+        /// AV1, scaled down, have more detail than its H.264.
+        #[arg(long, default_value_t = 1440)]
+        source_height: u32,
         /// The port to serve the stream on (0: any).
         #[arg(long, default_value_t = 0)]
         port: u16,
@@ -70,9 +75,14 @@ enum Command {
         /// when not given ("[TV]Samsung LED55 (Full HD)").
         #[arg(short, long)]
         name: Option<String>,
-        /// The highest video height to take.
+        /// The height of the video on the renderer: a higher source is scaled
+        /// down to it.
         #[arg(long, default_value_t = 1080)]
         max_height: u32,
+        /// The highest source to take: above max-height YouTube's VP9 and
+        /// AV1, scaled down, have more detail than its H.264.
+        #[arg(long, default_value_t = 1440)]
+        source_height: u32,
         /// The HTTP port (DIAL and the stream).
         #[arg(long, default_value_t = 18100)]
         port: u16,
@@ -89,6 +99,8 @@ enum Command {
     Serve {
         #[arg(long, default_value_t = 1080)]
         max_height: u32,
+        #[arg(long, default_value_t = 1440)]
+        source_height: u32,
         #[arg(long, default_value_t = 0)]
         port: u16,
         #[arg(long, default_value = "ffmpeg")]
@@ -131,11 +143,11 @@ fn status(agent: &ureq::Agent, r: &Renderer) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: String, video: &str) -> anyhow::Result<()> {
+fn cast(agent: &ureq::Agent, which: &str, max_height: u32, source_height: u32, port: u16, ffmpeg: String, video: &str) -> anyhow::Result<()> {
     let r = renderer::find(agent, which)?;
     let url = ytdlp::video_url(video);
     eprintln!("resolving {url}");
-    let choice = ytdlp::choose(&ytdlp::info(&url)?, max_height)?;
+    let choice = ytdlp::choose(&ytdlp::info(&url)?, source_height.max(max_height))?;
     eprintln!(
         "{}: video {} ({} {}p{} {:.0} kbit/s){}, {:.0} s",
         choice.title,
@@ -147,7 +159,7 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
         choice.audio.as_ref().map(|a| format!(", audio {} ({})", a.format_id, a.acodec)).unwrap_or_default(),
         choice.duration
     );
-    let item = stream::Item::new(choice);
+    let item = stream::Item::new(choice, max_height);
     eprintln!("stream at {:.1} Mbit/s, {} bytes", item.rate as f64 / 1e6, item.size);
     // the streams on the disk once it plays, for quick seeks
     let root = cache::root();
@@ -211,16 +223,16 @@ fn main() -> anyhow::Result<()> {
             r.play(&agent).context("Play")?;
             println!("playing on {r}");
         }
-        Command::Cast { renderer, max_height, port, ffmpeg, video } => cast(&agent, &renderer, max_height, port, ffmpeg, &video)?,
-        Command::Receive { renderer, name, max_height, port, ffmpeg, play, at } => {
+        Command::Cast { renderer, max_height, source_height, port, ffmpeg, video } => cast(&agent, &renderer, max_height, source_height, port, ffmpeg, &video)?,
+        Command::Receive { renderer, name, max_height, source_height, port, ffmpeg, play, at } => {
             let r = renderer::find(&agent, &renderer)?;
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
             let name = name.unwrap_or_else(|| receiver::default_name(&r.friendly_name, max_height));
-            receiver::run(r, receiver::Options { name, port, ffmpeg, max_height, play: play.map(|p| (p, at)) })?
+            receiver::run(r, receiver::Options { name, port, ffmpeg, max_height, source_height, play: play.map(|p| (p, at)) })?
         }
-        Command::Serve { max_height, port, ffmpeg, video } => {
-            let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, max_height)?;
-            let item = stream::Item::new(choice);
+        Command::Serve { max_height, source_height, port, ffmpeg, video } => {
+            let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, source_height.max(max_height))?;
+            let item = stream::Item::new(choice, max_height);
             let root = cache::root();
             cache::clean(&root);
             let dir = root.join(std::process::id().to_string());

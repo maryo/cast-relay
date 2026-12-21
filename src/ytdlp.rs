@@ -125,8 +125,11 @@ pub fn choose(info: &Value, max_height: u32) -> anyhow::Result<Choice> {
             .max_by(|(a, da), (b, db)| (da, key(a)).partial_cmp(&(db, key(b))).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(s, _)| s.clone())
     }
-    let quality = |s: &Stream| (s.height, s.fps as u32, s.kbps as u64);
-    let video = best(&video_only, |s| is_h264(&s.vcodec), quality).or_else(|| best(&video_only, |_| true, quality));
+    // the highest, H.264 first at a height (the cheapest to decode): above
+    // the output height (scaled down, see stream) VP9 and AV1 have more
+    // detail than YouTube's H.264, which has its lowest bitrates
+    let quality = |s: &Stream| (s.height, is_h264(&s.vcodec), s.fps as u32, s.kbps as u64);
+    let video = best(&video_only, |_| true, quality);
     // AAC (HLS audio is AAC) first, a DRC (dynamic range compressed)
     // variant only when it is the only one; HLS's "high" over "low"
     let akey = |s: &Stream| (s.kbps as u64, s.format_id.clone());
@@ -203,6 +206,13 @@ mod tests {
         assert_eq!(c.video.height, 1080);
         assert_eq!(c.audio.unwrap().format_id, "234"); // HLS "high"
         assert_eq!(c.duration, 635.0);
+    }
+
+    #[test]
+    fn higher_source_in_another_codec() {
+        let c = choose(&bbb(), 1440).unwrap();
+        assert_eq!(c.video.height, 1440);
+        assert_eq!(c.video.format_id, "623"); // VP9 HLS
     }
 
     #[test]

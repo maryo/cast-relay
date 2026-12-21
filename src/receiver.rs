@@ -27,6 +27,8 @@ pub struct Options {
     pub port: u16,
     pub ffmpeg: String,
     pub max_height: u32,
+    /// The highest source to take (see ytdlp::choose).
+    pub source_height: u32,
     /// A video to play at the start, and from when (seconds).
     pub play: Option<(String, f64)>,
 }
@@ -400,14 +402,14 @@ impl Ctx {
         self.state.lock().unwrap().playing = Some(playing.clone());
         self.send(vec![("nowPlaying", now_playing_fields(&Some(playing))), ("onStateChange", json!({"state": status::LOADING}))]);
         let url = ytdlp::video_url(video_id);
-        let choice = ytdlp::choose(&ytdlp::info(&url)?, self.opts.max_height)?;
+        let choice = ytdlp::choose(&ytdlp::info(&url)?, self.opts.source_height.max(self.opts.max_height))?;
         eprintln!(
             "{}: video {} ({} {}p{}), {:.0} s",
             choice.title, choice.video.format_id, choice.video.vcodec, choice.video.height, choice.video.fps, choice.duration
         );
         let duration = choice.duration;
         let title = choice.title.clone();
-        let item = Item::new(choice);
+        let item = Item::new(choice, self.opts.max_height);
         let size = item.size;
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
         item.prepare(&dir);

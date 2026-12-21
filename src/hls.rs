@@ -36,6 +36,9 @@ pub struct Segment {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Playlist {
     pub header: Vec<String>,
+    /// The URL of the init segment (#EXT-X-MAP, fragmented MP4 streams such
+    /// as YouTube's VP9).
+    pub map: Option<String>,
     pub segments: Vec<Segment>,
     pub end: bool,
 }
@@ -60,7 +63,7 @@ pub fn parse(url: &str, text: &str) -> anyhow::Result<Playlist> {
     if lines.next() != Some("#EXTM3U") {
         anyhow::bail!("not an HLS playlist");
     }
-    let mut p = Playlist { header: Vec::new(), segments: Vec::new(), end: false };
+    let mut p = Playlist { header: Vec::new(), map: None, segments: Vec::new(), end: false };
     let mut tags = Vec::new();
     let mut duration = 0.0;
     let mut at = 0.0;
@@ -68,6 +71,14 @@ pub fn parse(url: &str, text: &str) -> anyhow::Result<Playlist> {
         if let Some(d) = l.strip_prefix("#EXTINF:") {
             duration = d.split(',').next().and_then(|d| d.trim().parse().ok()).unwrap_or(0.0);
             tags.push(l.to_string());
+        } else if let Some(attrs) = l.strip_prefix("#EXT-X-MAP:") {
+            if p.map.is_some() || attrs.contains("BYTERANGE") {
+                anyhow::bail!("an HLS playlist with several init segments or byte ranges");
+            }
+            let uri = attrs.split("URI=\"").nth(1).and_then(|u| u.split('"').next()).context("an EXT-X-MAP without a URI")?;
+            p.map = Some(resolve(url, uri));
+        } else if l.starts_with("#EXT-X-BYTERANGE") {
+            anyhow::bail!("an HLS playlist with byte ranges");
         } else if l == "#EXT-X-ENDLIST" {
             p.end = true;
         } else if l.starts_with("#EXT-X-STREAM-INF") {
@@ -96,12 +107,16 @@ impl Playlist {
         self.segments.iter().rposition(|s| s.start <= t).unwrap_or(0)
     }
 
-    /// The playlist with each segment's URI as `uri` gives it.
-    pub fn render(&self, uri: impl Fn(usize) -> String) -> String {
+    /// The playlist with each segment's URI as `uri` gives it, and the init
+    /// segment's as `map`.
+    pub fn render(&self, uri: impl Fn(usize) -> String, map: &str) -> String {
         let mut o = String::from("#EXTM3U\n");
         for h in &self.header {
             o += h;
             o.push('\n');
+        }
+        if self.map.is_some() {
+            o += &format!("#EXT-X-MAP:URI=\"{map}\"\n");
         }
         for (i, s) in self.segments.iter().enumerate() {
             for t in &s.tags {
@@ -129,6 +144,7 @@ pub struct SegmentCache {
     renders: AtomicU64,
     /// Whether the background download runs (once the video plays).
     active: AtomicBool,
+    init_lock: Mutex<()>,
 }
 
 impl SegmentCache {
@@ -152,7 +168,18 @@ impl SegmentCache {
     pub fn playlist_file(&self, base: &str) -> std::io::Result<PathBuf> {
         let n = self.renders.fetch_add(1, Ordering::Relaxed);
         let path = self.dir.join(format!("playlist-{n}.m3u8"));
-        fs::write(&path, self.playlist.render(|i| format!("{base}/{i}.ts")))?;
+        fs::write(&path, self.playlist.render(|i| format!("{base}/{i}.ts"), &format!("{base}/init.mp4")))?;
+        Ok(path)
+    }
+
+    /// The file of the init segment, downloaded once.
+    pub fn init(&self) -> anyhow::Result<PathBuf> {
+        let url = self.playlist.map.as_deref().context("no init segment")?;
+        let _guard = self.init_lock.lock().unwrap();
+        let path = self.dir.join("init.mp4");
+        if !path.exists() {
+            self.fetch_url(url, &path)?;
+        }
         Ok(path)
     }
 
@@ -179,17 +206,21 @@ impl SegmentCache {
     }
 
     fn fetch(&self, i: usize) -> anyhow::Result<()> {
+        let url = self.playlist.segments[i].url.clone();
+        self.fetch_url(&url, &self.segment_path(i))
+    }
+
+    fn fetch_url(&self, url: &str, path: &Path) -> anyhow::Result<()> {
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
-        let mut req = agent.get(&self.playlist.segments[i].url);
+        let mut req = agent.get(url);
         if let Some(ua) = self.stream.headers.get("User-Agent") {
             req = req.set("User-Agent", ua);
         }
         let mut buf = Vec::new();
         req.call()?.into_reader().read_to_end(&mut buf)?;
-        let path = self.segment_path(i);
         let part = path.with_extension("part");
         fs::write(&part, &buf)?;
-        fs::rename(&part, &path)?;
+        fs::rename(&part, path)?;
         Ok(())
     }
 
@@ -254,6 +285,7 @@ pub fn start(s: &Stream, dir: &Path) -> anyhow::Result<Arc<SegmentCache>> {
         next: AtomicUsize::new(0),
         renders: AtomicU64::new(0),
         active: AtomicBool::new(false),
+        init_lock: Mutex::new(()),
     });
     let c = cache.clone();
     thread::spawn(move || c.run());
@@ -283,11 +315,21 @@ mod tests {
     #[test]
     fn renders_local_segments() {
         let p = parse("https://h/list.m3u8", PL).unwrap();
-        let r = p.render(|i| format!("http://127.0.0.1:1/hls/v/{i}.ts"));
+        let r = p.render(|i| format!("http://127.0.0.1:1/hls/v/{i}.ts"), "init");
         assert!(r.starts_with("#EXTM3U\n#EXT-X-VERSION:3\n"));
         assert!(r.contains("#EXTINF:5.5,\nhttp://127.0.0.1:1/hls/v/1.ts\n"));
         assert!(r.contains("#EXTINF:4.0,\nhttp://127.0.0.1:1/hls/v/0.ts\n"));
         assert!(r.ends_with("#EXT-X-ENDLIST\n"));
+    }
+
+    #[test]
+    fn init_segments() {
+        let pl = "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-MAP:URI=\"https://h/init?x=1\"\n#EXTINF:5.88,\nhttps://h/s0\n#EXT-X-ENDLIST\n";
+        let p = parse("https://h/list.m3u8", pl).unwrap();
+        assert_eq!(p.map.as_deref(), Some("https://h/init?x=1"));
+        assert_eq!(p.header, ["#EXT-X-VERSION:6"]);
+        let r = p.render(|i| format!("http://l/hls/v/{i}.ts"), "http://l/hls/v/init.mp4");
+        assert!(r.contains("#EXT-X-MAP:URI=\"http://l/hls/v/init.mp4\"\n#EXTINF:5.88,\nhttp://l/hls/v/0.ts\n"));
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub fn parse_range(h: &str, size: u64) -> Option<(u64, u64)> {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub choice: Choice,
+    /// The height of the stream: a higher source is scaled down.
+    pub height: u32,
     pub rate: u64,
     pub size: u64,
     /// The streams' local copies, once downloaded (see cache).
@@ -110,10 +112,14 @@ impl Item {
         Ok(b)
     }
 
-    pub fn new(choice: Choice) -> Item {
-        let rate = mux_rate(choice.kbps());
+    pub fn new(choice: Choice, height: u32) -> Item {
+        // the rate for the stream's height: a source scaled down takes
+        // fewer bits
+        let src = choice.video.height.max(1) as f64;
+        let scale = (height as f64 / src).min(1.0).powi(2);
+        let rate = mux_rate(choice.kbps() * scale);
         let size = size(rate, choice.duration);
-        Item { choice, rate, size, local_video: Local::default(), local_audio: Local::default(), end: Arc::default() }
+        Item { choice, height, rate, size, local_video: Local::default(), local_audio: Local::default(), end: Arc::default() }
     }
 }
 
@@ -183,6 +189,9 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     // more than 30 frames a second at 1080p is level 4.2
     let level = if c.video.fps > 30.0 { "4.2" } else { "4.1" };
     let video_rate = (item.rate * 3 / 4).to_string();
+    if c.video.height > item.height {
+        args.extend(["-vf".into(), format!("scale=-2:{}:flags=lanczos", item.height)]);
+    }
     for a in [
         "-map", "0:v:0", "-map", audio_map,
         // zerolatency: no frames waited for ahead, the stream starts sooner
@@ -311,6 +320,7 @@ mod tests {
                 },
                 audio: None,
             },
+            height: 1080,
             rate: 6_000_000,
             size: 0,
             local_video: Local::default(),
@@ -335,7 +345,7 @@ mod tests {
             acodec: if id == "a" { "mp4a".into() } else { "none".into() },
             height: 1080, fps: 60.0, kbps: 1000.0, protocol: "https".into(),
         };
-        let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")) });
+        let item = Item::new(Choice { title: "t".into(), duration: 60.0, video: s("v"), audio: Some(s("a")) }, 1080);
         let a = ffmpeg_args(&item, Duration::from_secs(30)).join(" ");
         assert!(a.contains("-ss 30.000 -i https://h/v"));
         assert!(a.contains("-ss 30.000 -i https://h/a"));

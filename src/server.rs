@@ -93,11 +93,12 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
         "a" => i.local_audio.hls(),
         _ => None,
     });
-    let (Some(cache), Some(n)) = (cache, n) else {
+    let (Some(cache), true) = (cache, n.is_some() || rest == "init.mp4") else {
         let _ = req.respond(Response::empty(404));
         return;
     };
-    match cache.segment(n, true).and_then(|p| Ok(std::fs::File::open(p)?)) {
+    let file = if rest == "init.mp4" { cache.init() } else { cache.segment(n.unwrap_or(usize::MAX), true) };
+    match file.and_then(|p| Ok(std::fs::File::open(p)?)) {
         Ok(f) => {
             let len = f.metadata().map(|m| m.len() as usize).ok();
             let r = Response::new(200.into(), vec![header("Content-Type", "video/mp2t")], f, len, None)
@@ -105,7 +106,7 @@ fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
             let _ = req.respond(r);
         }
         Err(e) => {
-            eprintln!("hls {kind} segment {n}: {e:#}");
+            eprintln!("hls {kind} {rest}: {e:#}");
             let _ = req.respond(Response::empty(502));
         }
     }

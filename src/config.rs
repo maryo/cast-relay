@@ -75,6 +75,10 @@ pub struct Config {
     /// empty: none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_networks: Option<Vec<AllowedNetwork>>,
+    /// The window's language: "cs", "en"; empty (the default): as Windows
+    /// is set.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub language: String,
 }
 
 /// A network allowed: its router's MAC address, and a name to show (a
@@ -127,6 +131,7 @@ impl Default for Config {
             log_level: "info".into(),
             allowed_ips: Vec::new(),
             allowed_networks: None,
+            language: String::new(),
         }
     }
 }

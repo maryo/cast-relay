@@ -15,16 +15,26 @@ use crate::service::{self, State};
 
 static CZECH: AtomicBool = AtomicBool::new(false);
 
-fn set_language() {
+/// The window's language: "cs", "en", else as Windows is set (Czech for
+/// Czech, English for everything else).
+fn set_language(language: &str) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
     }
-    // LANG_CZECH = 0x05; everything else gets English
-    CZECH.store((unsafe { GetUserDefaultUILanguage() } & 0x3ff) == 0x05, Ordering::Relaxed);
+    let czech = match language.trim() {
+        "cs" => true,
+        "en" => false,
+        // LANG_CZECH = 0x05
+        _ => (unsafe { GetUserDefaultUILanguage() } & 0x3ff) == 0x05,
+    };
+    CZECH.store(czech, Ordering::Relaxed);
 }
 
-/// Czech or English text, by the Windows display language.
+/// The languages to pick: as Windows is set, Czech, English.
+const UI_LANGUAGES: [&str; 3] = ["", "cs", "en"];
+
+/// Czech or English text, by the language set.
 fn tr(cs: &'static str, en: &'static str) -> &'static str {
     if CZECH.load(Ordering::Relaxed) { cs } else { en }
 }
@@ -93,7 +103,7 @@ pub struct Input {
 
 pub fn run(config: Option<PathBuf>) -> anyhow::Result<()> {
     hide_console();
-    set_language();
+    set_language("");
     let (w, h) = window_size(800.0, 760.0);
     let policy = WindowPolicy::new().client_size(w, h).minimum_client_size(560.0, 420.0);
     App::run_component_with_policy::<MainWindow>(Input { config }, policy)
@@ -344,7 +354,8 @@ enum Msg {
     ChipPressed(Which, usize),
     ChipEntered(Which, usize, bool),
     DragEnd,
-    Width(f64),
+    Width(f64, f64),
+    OpenLog,
     RemoveLanguage(Which, String),
     AutomaticSubtitles(bool),
     Container(Option<usize>),
@@ -360,6 +371,7 @@ enum Msg {
     FfmpegDownloaded(Result<(), String>),
     FfmpegPick,
     LogLevel(Option<usize>),
+    Language(Option<usize>),
     Save,
     Saved(Result<(), String>),
     Revert,
@@ -399,8 +411,10 @@ struct MainWindow {
     language_typed: [String; 2],
     /// A language's chip being dragged: its list and place.
     dragging: Option<(Which, usize)>,
-    /// The window's width (the chips wrap by it).
+    /// The window's size (the chips wrap by its width; the log shows the
+    /// lines its height has room for).
     width: f64,
+    height: f64,
     port: String,
     devices: Vec<Device>,
     search_task: Option<ComponentTask>,
@@ -465,6 +479,7 @@ impl MainWindow {
             self.error = Some(format!("{e:#}"));
             Config::default()
         });
+        set_language(&config.language);
         self.audio_languages = config.preferred_audio_languages.clone();
         self.subtitle_languages = config.preferred_subtitle_languages.clone();
         self.port = config.port.to_string();
@@ -608,6 +623,7 @@ impl Component for MainWindow {
             language_typed: [String::new(), String::new()],
             dragging: None,
             width: 800.0,
+            height: 760.0,
             port: String::new(),
             devices: Vec::new(),
             search_task: None,
@@ -782,8 +798,13 @@ impl Component for MainWindow {
                 _ => {}
             },
             Msg::DragEnd => self.dragging = None,
-            Msg::Width(w) => {
+            Msg::OpenLog => {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("notepad.exe").arg(service::log_path()).creation_flags(0x0800_0000).spawn();
+            }
+            Msg::Width(w, h) => {
                 self.width = w;
+                self.height = h;
                 // the window is up: closing watched
                 if !self.watching_close {
                     self.watching_close = true;
@@ -888,6 +909,14 @@ impl Component for MainWindow {
                     self.ffmpeg_check = check;
                 }
             }
+            // shown in it at once; kept when saved
+            Msg::Language(Some(i)) => {
+                if let Some(l) = UI_LANGUAGES.get(i) {
+                    self.config.language = l.to_string();
+                    set_language(l);
+                }
+            }
+            Msg::Language(None) => {}
             Msg::LogLevel(i) => {
                 if let Some(l) = i.and_then(|i| crate::log::LEVELS.get(i)) {
                     self.config.log_level = l.to_string();
@@ -964,7 +993,7 @@ impl Component for MainWindow {
 
     fn view(&self, _input: &Input, context: &mut ViewContext<Self>) -> View {
         UNSAVED.store(self.changed(), Ordering::Relaxed);
-        context.on_window_size(context.callback(|s: WindowSize| Msg::Width(s.width)));
+        context.on_window_size(context.callback(|s: WindowSize| Msg::Width(s.width, s.height)));
         context.window_visuals(WindowVisuals::new().backdrop(SystemBackdrop::Mica).theme(theme()));
         context.window_title("Cast Relay");
         // the title bar with the program's icon (the taskbar takes it from the program itself)
@@ -997,7 +1026,7 @@ impl Component for MainWindow {
                             .collect::<Vec<View>>(),
                     )
                     .on_selected_text_changed(context.callback(|t: Option<Rc<str>>| Msg::Tab(t.map(|t| t.to_string()).unwrap_or_default()))),
-                Border::new().grid_row(at(2)).content(if self.tab == 2 { self.log_view() } else { self.settings_view(context) }),
+                Border::new().grid_row(at(2)).content(if self.tab == 2 { self.log_view(context) } else { self.settings_view(context) }),
                 Border::new().grid_row(at(3)).content(if self.tab == 2 { Border::new().into() } else { self.save_bar(context) }),
             ));
         let content = Border::new().grid_row(1).content(content);
@@ -1785,9 +1814,21 @@ impl MainWindow {
         ];
         // the second tab: what is rarely changed
         let advanced: Vec<View> = vec![
-            heading(tr("Port", "Port"), 0),
-            NumberBox::new()
+            heading(tr("Jazyk", "Language"), 0),
+            ComboBox::new()
                 .grid_row(0)
+                .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                // each in its own language
+                .items_source(vec![tr("Podle Windows", "As Windows is set").to_string(), "Čeština".to_string(), "English".to_string()])
+                .selected_index(UI_LANGUAGES.iter().position(|l| *l == self.config.language.trim()).or(Some(0)))
+                .on_selection_changed(context.callback(Msg::Language))
+                .tip(tr("Jazyk tohoto okna", "This window's language"))
+                .into(),
+            heading(tr("Port", "Port"), 1),
+            NumberBox::new()
+                .grid_row(1)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1800,9 +1841,9 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Cesta k FFmpeg", "FFmpeg path"), 1),
+            heading(tr("Cesta k FFmpeg", "FFmpeg path"), 2),
             Grid::new()
-                .grid_row(1)
+                .grid_row(2)
                 .grid_column(1)
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(8.0)
@@ -1837,7 +1878,7 @@ impl MainWindow {
                     TextBlock::new().text(text).font_size(12.0).opacity(0.8).text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center).into(),
                 ];
                 StackPanel::new()
-                    .grid_row(2)
+                    .grid_row(3)
                     .grid_column(1)
                     .orientation(Orientation::Horizontal)
                     .spacing(6.0)
@@ -1845,9 +1886,9 @@ impl MainWindow {
                     .children(line)
                     .into()
             },
-            heading(tr("Úroveň logu", "Log level"), 3),
+            heading(tr("Úroveň logu", "Log level"), 4),
             ComboBox::new()
-                .grid_row(3)
+                .grid_row(4)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1866,12 +1907,17 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Dostupnost v sítích", "Networks served"), 4),
+            heading_top(tr("Dostupnost v sítích", "Networks served"), 5, 7.0),
+            // the radio buttons and the networks to tick under them, one row
+            // (an empty row of its own would still be spaced)
+            StackPanel::new()
+                .grid_row(5)
+                .grid_column(1)
+                .spacing(6.0)
+                .children(vec![
             // two radio buttons side by side, close (RadioButtons gave each
             // a column as wide as the row, and room above)
             StackPanel::new()
-                .grid_row(4)
-                .grid_column(1)
                 .orientation(Orientation::Horizontal)
                 .spacing(24.0)
                 .children((
@@ -1897,7 +1943,10 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            self.networks_list(context).grid_row(5).into(),
+                    self.networks_list(context).into(),
+                ])
+                .into(),
+
         ];
         ScrollViewer::new()
             .content(
@@ -1952,24 +2001,41 @@ impl MainWindow {
             .into()
     }
 
-    fn log_view(&self) -> View {
+    /// The log's last lines, as many as there is room for (the newest at
+    /// the bottom, as in a terminal; lines not wrapped, scrolled sideways),
+    /// and a button to open all of it.
+    fn log_view(&self, context: &ViewContext<Self>) -> View {
         let text = if self.log.is_empty() {
             tr("Log služby je prázdný, nebo služba není nainstalovaná.", "The service's log is empty, or the service is not installed.").to_string()
         } else {
-            self.log.clone()
+            // the room under the strips, the tabs, and over the button: lines of 16 px
+            let room = ((self.height - 300.0) / 16.0).max(5.0) as usize;
+            let lines: Vec<&str> = self.log.lines().collect();
+            lines[lines.len().saturating_sub(room)..].join("\n")
         };
-        // anchored at the bottom: new lines show, as in a terminal
-        ScrollView::new()
-            .vertical_anchor_ratio(1.0)
-            .content(
-                TextBlock::new()
-                    .text(text)
-                    .font_family("Cascadia Mono, Consolas")
-                    .font_size(12.0)
-                    .is_text_selection_enabled(true)
-                    .text_wrapping(TextWrapping::Wrap)
-                    .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0)),
-            )
+        Grid::new()
+            .rows([GridLength::STAR, GridLength::Auto])
+            .row_spacing(10.0)
+            .children((
+                ScrollView::new()
+                    .content_orientation(ScrollingContentOrientation::Horizontal)
+                    .content(
+                        TextBlock::new()
+                            .text(text)
+                            .font_family("Cascadia Mono, Consolas")
+                            .font_size(12.0)
+                            .line_height(16.0)
+                            .is_text_selection_enabled(true)
+                            .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0)),
+                    ),
+                Button::new()
+                    .grid_row(1)
+                    .min_width(RIGHT_BUTTON)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .margin(Thickness::new(0.0, 0.0, STRIP_PADDING, 0.0))
+                    .content(tr("Otevřít celý log", "Open the whole log"))
+                    .on_click(context.callback(|()| Msg::OpenLog)),
+            ))
             .into()
     }
 }

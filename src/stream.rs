@@ -333,10 +333,12 @@ impl Item {
         }
     }
 
-    /// The title the renderer shows: the quality fetched first ("[720p]
-    /// "), as a TV cuts a long title short at its end.
+    /// The title the renderer shows: the quality sent first ("[720p] "; the
+    /// source fitted to the device, never enlarged), as a TV cuts a long
+    /// title short at its end.
     pub fn shown_title(&self) -> String {
-        format!("[{}p] {}", self.choice.video.short_side(), self.choice.title)
+        let (w, h) = fit(self.choice.video.width, self.choice.video.height, self.height);
+        format!("[{}p] {}", w.min(h), self.choice.title)
     }
 
     /// Where what is sent to the renderer is recorded (sent.mkv or sent.ts

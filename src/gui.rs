@@ -800,7 +800,8 @@ impl Component for MainWindow {
             Msg::DragEnd => self.dragging = None,
             Msg::OpenLog => {
                 use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new("notepad.exe").arg(service::log_path()).creation_flags(0x0800_0000).spawn();
+                // in the app .log files open in (Notepad unless set otherwise)
+                let _ = std::process::Command::new("explorer.exe").arg(service::log_path()).creation_flags(0x0800_0000).spawn();
             }
             Msg::Width(w, h) => {
                 self.width = w;

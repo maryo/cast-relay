@@ -113,6 +113,10 @@ struct State {
     list_id: String,
     /// The renderer's volume as last told to the phones.
     volume: Option<(u32, bool)>,
+    /// Whether to play YouTube's suggestion after the queue (the phone's
+    /// setting), and the suggestion for the current video.
+    autoplay: bool,
+    up_next: Option<String>,
     /// The current video's item, to download once it plays.
     item: Option<Item>,
     /// The folder of the current video's downloads.
@@ -176,8 +180,7 @@ impl Ctx {
                     ("onHasPreviousNextChanged", self.nav()),
                     ("nowPlaying", now_playing_fields(&p)),
                     ("onVolumeChanged", self.volume_fields()),
-                    // playing what YouTube suggests after the queue: not yet
-                    ("onAutoplayModeChanged", json!({"autoplayMode": "UNSUPPORTED"})),
+                    ("onAutoplayModeChanged", self.autoplay_fields()),
                 ]);
             }
             "getNowPlaying" => self.send(vec![("nowPlaying", now_playing_fields(&self.playing()))]),
@@ -208,10 +211,20 @@ impl Ctx {
                             p.index = queue.iter().position(|v| *v == p.video_id).map(|i| i.to_string()).unwrap_or_default();
                         }
                         self.send(vec![("nowPlaying", now_playing_fields(&self.playing())), ("onHasPreviousNextChanged", self.nav())]);
+                        self.find_up_next(); // the queue may have grown past it
                     }
                 }
             }
-            "setAutoplayMode" => self.send(vec![("onAutoplayModeChanged", json!({"autoplayMode": "UNSUPPORTED"}))]),
+            "setAutoplayMode" => {
+                let on = m.field("autoplayMode") == "ENABLED";
+                self.state.lock().unwrap().autoplay = on;
+                self.send(vec![("onAutoplayModeChanged", self.autoplay_fields())]);
+                if on {
+                    self.find_up_next();
+                } else {
+                    self.send(vec![("autoplayUpNext", json!({}))]);
+                }
+            }
             "next" => {
                 self.skip(1);
             }
@@ -250,6 +263,50 @@ impl Ctx {
         let (v, m) = known.or_else(|| self.renderer.volume(&self.agent).ok()).unwrap_or((100, false));
         self.state.lock().unwrap().volume = Some((v, m));
         json!({"volume": v, "muted": m})
+    }
+
+    fn autoplay_fields(&self) -> Value {
+        let on = self.state.lock().unwrap().autoplay;
+        json!({"autoplayMode": if on { "ENABLED" } else { "DISABLED" }})
+    }
+
+    /// Asks YouTube what plays after the current video, when it is the
+    /// last in the queue and autoplay is on, and tells the phones.
+    fn find_up_next(&self) {
+        let (video, list, last, on) = {
+            let st = self.state.lock().unwrap();
+            let Some(p) = st.playing.as_ref() else { return };
+            let last = p.index.parse::<usize>().map(|i| i + 1 >= st.queue.len()).unwrap_or(true);
+            (p.video_id.clone(), st.list_id.clone(), last, st.autoplay)
+        };
+        if !last || !on {
+            self.state.lock().unwrap().up_next = None;
+            return;
+        }
+        match crate::upnext::after(&video, &list) {
+            Ok(next) => {
+                eprintln!("autoplay after {video}: {}", next.as_deref().unwrap_or("none"));
+                self.state.lock().unwrap().up_next = next.clone();
+                let fields = next.map(|id| json!({"videoId": id})).unwrap_or(json!({}));
+                self.send(vec![("autoplayUpNext", fields)]);
+            }
+            Err(e) => eprintln!("autoplay: {e:#}"),
+        }
+    }
+
+    /// Plays YouTube's suggestion after the queue, adding it to the queue.
+    fn play_up_next(&self) -> bool {
+        let (id, index) = {
+            let mut st = self.state.lock().unwrap();
+            if !st.autoplay {
+                return false;
+            }
+            let Some(id) = st.up_next.take() else { return false };
+            st.queue.push(id.clone());
+            (id, st.queue.len() - 1)
+        };
+        self.play_or_stop(&id, Some(index), 0.0);
+        true
     }
 
     /// Takes the phone's queue from a setPlaylist or updatePlaylist.
@@ -410,6 +467,7 @@ impl Ctx {
         }
         let mut seek = None;
         let mut ended = false;
+        let mut find_next = false;
         let now = {
             let mut st = self.state.lock().unwrap();
             let st_item = st.item.clone();
@@ -421,6 +479,7 @@ impl Ctx {
                     if !p.started {
                         p.started = true;
                         seek = p.seek_to.take();
+                        find_next = true;
                         // the streams on the disk once it plays, for quick seeks
                         if let (Some(item), Some(dir)) = (&st_item, &st_dir) {
                             item.download(dir, &self.opts.ffmpeg);
@@ -456,11 +515,14 @@ impl Ctx {
         if let Some(to) = seek {
             self.act(|r, a| r.seek(a, Duration::from_secs_f64(to)));
         }
+        if find_next {
+            self.find_up_next();
+        }
         if ended {
             // at its end (not stopped on the renderer before it): the next
             // in the queue
             let at_end = before.duration > 0.0 && before.position >= before.duration - 10.0;
-            if !(at_end && self.skip(1)) {
+            if !(at_end && (self.skip(1) || self.play_up_next())) {
                 self.finish();
                 self.send(vec![("nowPlaying", json!({}))]);
             }
@@ -502,7 +564,16 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
         agent,
         server,
         session: session.clone(),
-        state: Mutex::new(State { playing: None, queue: Vec::new(), list_id: String::new(), volume: None, item: None, dir: None }),
+        state: Mutex::new(State {
+            playing: None,
+            queue: Vec::new(),
+            list_id: String::new(),
+            volume: None,
+            autoplay: true,
+            up_next: None,
+            item: None,
+            dir: None,
+        }),
         opts,
         renderer_ip,
     });

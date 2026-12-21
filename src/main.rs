@@ -11,6 +11,7 @@ mod server;
 mod soap;
 mod stream;
 mod time;
+mod upnext;
 mod ytdlp;
 
 use std::time::Duration;

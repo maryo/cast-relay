@@ -66,6 +66,44 @@ pub struct Config {
     /// shared and link-local addresses, this computer), not the internet's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allowed_ips: Vec<String>,
+    /// Serve only on these networks (a laptop at home, not in a café), told
+    /// by their routers (the default gateway's MAC address): on others Cast
+    /// Relay doesn't announce itself nor answer. Networks without a router
+    /// (VPNs, virtual ones) are served still. Not given: all networks;
+    /// empty: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_networks: Option<Vec<AllowedNetwork>>,
+}
+
+/// A network allowed: its router's MAC address, and a name to show (a
+/// plain string: the router alone).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "NetworkForm")]
+pub struct AllowedNetwork {
+    pub router: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NetworkForm {
+    Router(String),
+    Full {
+        router: String,
+        #[serde(default)]
+        name: String,
+    },
+}
+
+impl From<NetworkForm> for AllowedNetwork {
+    fn from(f: NetworkForm) -> Self {
+        let (router, name) = match f {
+            NetworkForm::Router(r) => (r, String::new()),
+            NetworkForm::Full { router, name } => (router, name),
+        };
+        AllowedNetwork { router: crate::netid::normal_mac(&router).unwrap_or(router), name }
+    }
 }
 
 impl Default for Config {
@@ -86,6 +124,7 @@ impl Default for Config {
             ffmpeg: "ffmpeg".into(),
             log_level: "info".into(),
             allowed_ips: Vec::new(),
+            allowed_networks: None,
         }
     }
 }

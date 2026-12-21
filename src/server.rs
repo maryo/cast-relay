@@ -48,7 +48,7 @@ impl StreamServer {
             for req in server.incoming_requests() {
                 // only the clients allowed (local networks by default)
                 if !req.remote_addr().is_some_and(|a| allowed(a.ip())) {
-                    crate::info!("refused {} (not allowed: allowed_ips)", req.remote_addr().map(|a| a.to_string()).unwrap_or_default());
+                    crate::info!("refused {} (not allowed: allowed_ips, allowed_networks)", req.remote_addr().map(|a| a.to_string()).unwrap_or_default());
                     let _ = req.respond(Response::empty(403));
                     continue;
                 }
@@ -208,17 +208,47 @@ pub fn set_allowed(list: &[String]) {
     }
 }
 
-/// Whether the client may be served: in allowed_ips, else on a local
-/// network.
+/// The routers of the networks served on (config: allowed_networks); not
+/// set: all networks.
+static NETWORKS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+pub fn set_networks(routers: Option<Vec<String>>) {
+    if let Some(r) = routers {
+        let _ = NETWORKS.set(r);
+    }
+}
+
+/// Whether Cast Relay serves on the network of the address (a client's,
+/// or this computer's own on an interface): its interface's router
+/// allowed, or none (a VPN's); this computer itself always.
+pub fn network_served(ip: std::net::IpAddr) -> bool {
+    let Some(routers) = NETWORKS.get() else { return true };
+    let std::net::IpAddr::V4(v4) = ip else { return ip.is_loopback() };
+    if v4.is_loopback() {
+        return true;
+    }
+    match crate::netid::current().iter().find(|n| n.has(v4)) {
+        Some(n) => match (&n.gateway, &n.router) {
+            (None, _) => true,
+            (Some(_), Some(r)) => routers.iter().any(|a| a == r),
+            (Some(_), None) => false,
+        },
+        None => false,
+    }
+}
+
+/// Whether the client may be served: in allowed_ips (else on a local
+/// network), on a network served.
 pub fn allowed(ip: std::net::IpAddr) -> bool {
     let ip = match ip {
         std::net::IpAddr::V6(v) => v.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(ip),
         _ => ip,
     };
-    match ALLOWED.get() {
+    let by_ip = match ALLOWED.get() {
         None => local(ip),
         Some(nets) => nets.iter().any(|(net, len)| in_net(ip, *net, *len)),
-    }
+    };
+    by_ip && network_served(ip)
 }
 
 fn in_net(ip: std::net::IpAddr, net: std::net::IpAddr, len: u8) -> bool {

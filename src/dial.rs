@@ -184,18 +184,24 @@ pub fn serve_ssdp(local: Ipv4Addr, port: u16, uuid: String) -> anyhow::Result<()
     };
     let location = format!("http://{local}:{port}/dial/device-desc.xml");
     let reply_socket = UdpSocket::bind((local, 0))?;
-    notify("ssdp:alive");
+    // not announced nor answering on a network not served (allowed_networks)
+    let served = move || crate::server::network_served(IpAddr::V4(local));
+    if served() {
+        notify("ssdp:alive");
+    }
     thread::spawn(move || {
         let mut buf = [0u8; 2048];
         let mut announced = Instant::now();
         socket.set_read_timeout(Some(Duration::from_secs(60))).ok();
         loop {
             if announced.elapsed() > Duration::from_secs(600) {
-                notify("ssdp:alive");
+                if served() {
+                    notify("ssdp:alive");
+                }
                 announced = Instant::now();
             }
             let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
-            if !crate::server::allowed(from.ip()) {
+            if !served() || !crate::server::allowed(from.ip()) {
                 continue;
             }
             let msg = String::from_utf8_lossy(&buf[..n]);

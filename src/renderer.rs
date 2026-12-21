@@ -2,7 +2,7 @@
 //! network, reading its description, and calling its AVTransport actions.
 
 use std::collections::{BTreeSet, HashMap};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context};
@@ -223,36 +223,59 @@ fn ssdp_location(response: &str) -> Option<String> {
 /// The descriptions' locations of the renderers answering a search within
 /// `wait`; at `to` (a renderer's address), or by multicast when none.
 pub fn search(to: Option<IpAddr>, wait: Duration) -> anyhow::Result<BTreeSet<String>> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    let dst: SocketAddr = match to {
-        Some(ip) => (ip, 1900).into(),
-        None => (Ipv4Addr::new(239, 255, 255, 250), 1900).into(),
-    };
     let msg = format!(
         "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: {}\r\nST: {MEDIA_RENDERER}\r\n\r\n",
         wait.as_secs().max(1)
     );
-    socket.send_to(msg.as_bytes(), dst)?;
-    let deadline = Instant::now() + wait;
-    let mut found = BTreeSet::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
+    // to an address: from any; to all: from every interface's address (the
+    // default route may be a VPN's), else from any
+    let mut sockets = Vec::new();
+    match to {
+        Some(ip) => {
+            let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+            s.send_to(msg.as_bytes(), (ip, 1900))?;
+            sockets.push(s);
         }
-        socket.set_read_timeout(Some(left))?;
-        match socket.recv_from(&mut buf) {
-            Ok((n, _)) => {
-                if let Some(l) = ssdp_location(&String::from_utf8_lossy(&buf[..n])) {
-                    found.insert(l);
+        None => {
+            let locals: Vec<Ipv4Addr> = crate::netid::current().iter().flat_map(|n| n.addresses.iter().map(|a| a.0)).filter(|a| !a.is_loopback()).collect();
+            for local in &locals {
+                let Ok(s) = UdpSocket::bind((*local, 0)) else { continue };
+                if s.set_multicast_ttl_v4(2).is_ok() && s.send_to(msg.as_bytes(), (Ipv4Addr::new(239, 255, 255, 250), 1900)).is_ok() {
+                    sockets.push(s);
                 }
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
-            Err(e) => return Err(e.into()),
+            if sockets.is_empty() {
+                let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+                s.send_to(msg.as_bytes(), (Ipv4Addr::new(239, 255, 255, 250), 1900))?;
+                sockets.push(s);
+            }
         }
     }
-    Ok(found)
+    let found = std::sync::Mutex::new(BTreeSet::new());
+    let deadline = Instant::now() + wait;
+    std::thread::scope(|scope| {
+        for socket in &sockets {
+            let found = &found;
+            scope.spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() || socket.set_read_timeout(Some(left)).is_err() {
+                        break;
+                    }
+                    match socket.recv_from(&mut buf) {
+                        Ok((n, _)) => {
+                            if let Some(l) = ssdp_location(&String::from_utf8_lossy(&buf[..n])) {
+                                found.lock().unwrap().insert(l);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+    });
+    Ok(found.into_inner().unwrap())
 }
 
 /// The renderer `which` names: a description URL, an IP address, a UDN, or

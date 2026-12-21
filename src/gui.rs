@@ -88,7 +88,7 @@ pub struct Input {
 pub fn run(config: Option<PathBuf>) -> anyhow::Result<()> {
     hide_console();
     set_language();
-    let (w, h) = window_size(800.0, 780.0);
+    let (w, h) = window_size(800.0, 920.0);
     let policy = WindowPolicy::new().client_size(w, h).minimum_client_size(560.0, 420.0);
     App::run_component_with_policy::<MainWindow>(Input { config }, policy)
         .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))
@@ -286,6 +286,9 @@ const LOG_LINES: usize = 400;
 struct Device {
     label: String,
     ip: String,
+    /// Its UDN ("uuid:…"): it, not the address, is kept (an address may
+    /// change).
+    udn: String,
 }
 
 enum Msg {
@@ -316,6 +319,11 @@ enum Msg {
     Save,
     Saved(Result<(), String>),
     FirewallState(Result<service::Firewall, String>),
+    /// The networks the computer is on: routers, names.
+    Networks(Vec<(String, String)>),
+    NetworkMode(Option<usize>),
+    AddNetwork(String, String),
+    RemoveNetwork(String),
     FirewallOpen,
     FirewallToggle(u8, bool),
     FirewallClosed(ContentDialogResult),
@@ -357,6 +365,10 @@ struct MainWindow {
     firewall_task: Option<ComponentTask>,
     firewall_dialog: Option<u8>,
     firewall_busy: bool,
+    /// The networks the computer is on (routers and Windows' names); None
+    /// while being found out.
+    networks: Option<Vec<(String, String)>>,
+    networks_task: Option<ComponentTask>,
 }
 
 /// The languages offered that aren't in the list, to add.
@@ -434,8 +446,8 @@ impl MainWindow {
                 for l in locations {
                     if let Ok(r) = crate::renderer::Renderer::fetch(&agent, &l) {
                         let ip = r.ip().map(|i| i.to_string()).unwrap_or_default();
-                        if !found.iter().any(|d: &Device| d.ip == ip) {
-                            found.push(Device { label: format!("{} ({ip})", r.friendly_name), ip });
+                        if !found.iter().any(|d: &Device| d.udn == r.udn) {
+                            found.push(Device { label: format!("{} ({ip})", r.friendly_name), ip, udn: r.udn.clone() });
                         }
                     }
                 }
@@ -449,13 +461,41 @@ impl MainWindow {
     fn device_items(&self) -> (Vec<String>, Option<usize>) {
         let mut items: Vec<String> = self.devices.iter().map(|d| d.label.clone()).collect();
         let current = self.config.device.trim();
-        let mut selected = self.devices.iter().position(|d| d.ip == current);
+        let mut selected = self.devices.iter().position(|d| d.ip == current || d.udn.eq_ignore_ascii_case(current));
         if selected.is_none() && !current.is_empty() {
             items.insert(0, current.to_string());
             selected = Some(0);
         }
         (items, selected)
     }
+}
+
+/// The networks the computer is on that have a router: their routers and
+/// the names Windows gives them ("Síť", a Wi-Fi's name).
+fn networks_here() -> Vec<(String, String)> {
+    use std::os::windows::process::CommandExt;
+    let names: std::collections::HashMap<u32, String> = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-NetConnectionProfile | ForEach-Object { \"$($_.InterfaceIndex)=$($_.Name)\" }"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let (i, n) = l.trim().split_once('=')?;
+                    Some((i.parse().ok()?, n.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::netid::current()
+        .into_iter()
+        .filter_map(|n| {
+            let router = n.router?;
+            let name = names.get(&n.index).cloned().unwrap_or_else(|| n.interface.clone());
+            Some((router, name))
+        })
+        .collect()
 }
 
 /// The log's last lines.
@@ -504,6 +544,8 @@ impl Component for MainWindow {
             firewall_task: None,
             firewall_dialog: None,
             firewall_busy: false,
+            networks: None,
+            networks_task: None,
         };
         // the service's state first: it says which settings to edit
         let state = service::state().ok();
@@ -513,6 +555,7 @@ impl Component for MainWindow {
         me.search(context);
         me.update(Msg::FfmpegCheckNow(0), context);
         me.check_firewall(context);
+        me.networks_task = Some(context.spawn_background(|_| Msg::Networks(networks_here())));
         me
     }
 
@@ -567,12 +610,43 @@ impl Component for MainWindow {
             Msg::Devices(d) => {
                 self.devices = d;
                 self.search_task = None;
+                // a device set by its address (older settings): by its UDN
+                // from now on (saved with the rest)
+                // (not a change to save on its own: it goes with the next)
+                if let Some(found) = self.devices.iter().find(|d| d.ip == self.config.device.trim() && !d.udn.is_empty()) {
+                    if self.saved.device == self.config.device {
+                        self.saved.device = found.udn.clone();
+                    }
+                    self.config.device = found.udn.clone();
+                }
+            }
+            Msg::Networks(n) => self.networks = Some(n),
+            Msg::NetworkMode(Some(0)) => self.config.allowed_networks = None,
+            Msg::NetworkMode(Some(_)) => {
+                if self.config.allowed_networks.is_none() {
+                    // only here: the networks the computer is on now
+                    let here = self.networks.clone().unwrap_or_default();
+                    self.config.allowed_networks =
+                        Some(here.into_iter().map(|(router, name)| crate::config::AllowedNetwork { router, name }).collect());
+                }
+            }
+            Msg::NetworkMode(None) => {}
+            Msg::AddNetwork(router, name) => {
+                let list = self.config.allowed_networks.get_or_insert_with(Vec::new);
+                if !list.iter().any(|n| n.router == router) {
+                    list.push(crate::config::AllowedNetwork { router, name });
+                }
+            }
+            Msg::RemoveNetwork(router) => {
+                if let Some(list) = self.config.allowed_networks.as_mut() {
+                    list.retain(|n| n.router != router);
+                }
             }
             Msg::Device(Some(i)) => {
                 let (items, _) = self.device_items();
                 if let Some(label) = items.get(i) {
                     if let Some(d) = self.devices.iter().find(|d| &d.label == label) {
-                        self.config.device = d.ip.clone();
+                        self.config.device = if d.udn.is_empty() { d.ip.clone() } else { d.udn.clone() };
                     }
                 }
             }
@@ -962,6 +1036,41 @@ impl MainWindow {
             .on_closed(context.callback(Msg::FirewallClosed))
     }
 
+    /// The networks allowed, each removable, and this one to add.
+    fn networks_list(&self, context: &ViewContext<Self>) -> Grid {
+        let Some(list) = &self.config.allowed_networks else { return Grid::new().grid_column(1) };
+        let mut children: Vec<View> = list
+            .iter()
+            .map(|n| -> View {
+                let r = n.router.clone();
+                let label = if n.name.is_empty() { n.router.clone() } else { n.name.clone() };
+                Button::new()
+                    .padding(Thickness::new(10.0, 4.0, 8.0, 5.0))
+                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        TextBlock::new().text(label).vertical_alignment(VerticalAlignment::Center),
+                        FontIcon::new().glyph("\u{E711}").font_size(10.0).vertical_alignment(VerticalAlignment::Center),
+                    )))
+                    .on_click(context.callback(move |()| Msg::RemoveNetwork(r.clone())))
+                    .tip(format!("{} ({})", tr("Odebrat; router", "Remove; router"), n.router))
+            })
+            .collect();
+        for (router, name) in self.networks.iter().flatten() {
+            if !list.iter().any(|n| &n.router == router) {
+                let (r, nm) = (router.clone(), name.clone());
+                children.push(
+                    Button::new()
+                        .content(format!("{} „{name}“", tr("Přidat tuto síť", "Add this network")))
+                        .on_click(context.callback(move |()| Msg::AddNetwork(r.clone(), nm.clone())))
+                        .into(),
+                );
+            }
+        }
+        if list.is_empty() && children.is_empty() {
+            children.push(TextBlock::new().text(tr("Žádná síť: Cast Relay se nikde neukáže.", "No network: Cast Relay shows nowhere.")).opacity(0.8).into());
+        }
+        Grid::new().grid_column(1).children(vec![StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children(children).into()])
+    }
+
     /// The languages of a list, each removable, and a list to add one more.
     fn language_picker(&self, which: Which, context: &ViewContext<Self>) -> View {
         let list = if which == Which::Audio { &self.audio_languages } else { &self.subtitle_languages };
@@ -1031,7 +1140,7 @@ impl MainWindow {
             })
             .collect();
         let max_sel = HEIGHTS.iter().position(|x| *x == self.config.max_height);
-        let src_items: Vec<String> = max_items.iter().map(|i| format!("{} {i}", tr("Nejvýš", "At most"))).collect();
+        let src_items = max_items.clone();
         let src_sel = HEIGHTS.iter().position(|x| *x == self.config.source_height);
         let searching = self.search_task.is_some();
         let rows: Vec<View> = vec![
@@ -1089,7 +1198,7 @@ impl MainWindow {
                     "The device screen's resolution. The video is scaled down to fit it, its aspect kept: a wide film by its width, an upright video by its height. A smaller video isn't enlarged.",
                 ), 50))
                 .into(),
-            heading(tr("Kvalita stahovaného videa", "Quality downloaded"), 3),
+            heading(tr("Nejvyšší stahovaná kvalita", "Highest quality downloaded"), 3),
             ComboBox::new()
                 .grid_row(3)
                 .grid_column(1)
@@ -1285,13 +1394,29 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
+            heading(tr("Sítě", "Networks"), 14),
+            ComboBox::new()
+                .grid_row(14)
+                .grid_column(1)
+                .items_source(vec![tr("V každé síti", "On any network").to_string(), tr("Jen ve vybraných sítích", "Only on the networks chosen").to_string()])
+                .selected_index(Some(usize::from(self.config.allowed_networks.is_some())))
+                .on_selection_changed(context.callback(Msg::NetworkMode))
+                .tip(wrap(
+                    tr(
+                        "Kde se Cast Relay ukazuje a přijímá videa. Jen ve vybraných sítích: třeba doma, ne v kavárně; síť se pozná podle routeru. Sítě bez routeru (VPN) platí vždy. Vždy jen z místní sítě, ne z internetu.",
+                        "Where Cast Relay shows and takes videos. Only on the networks chosen: at home, say, not in a café; a network is told by its router. Networks without a router (VPNs) always count. Always from the local network only, not the internet.",
+                    ),
+                    50,
+                ))
+                .into(),
+            self.networks_list(context).grid_row(15).into(),
         ];
         ScrollViewer::new()
             .content(
                 Grid::new()
                     .margin(Thickness::new(0.0, 0.0, 16.0, 0.0))
                     .columns([GridLength::Pixel(190.0), GridLength::STAR])
-                    .rows(vec![GridLength::Auto; 14])
+                    .rows(vec![GridLength::Auto; 16])
                     .column_spacing(12.0)
                     .row_spacing(10.0)
                     .children(rows),

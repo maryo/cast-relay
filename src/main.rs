@@ -11,6 +11,7 @@ mod didl;
 mod hls;
 mod lounge;
 mod mkv;
+mod netid;
 mod receiver;
 mod renderer;
 mod server;
@@ -259,6 +260,7 @@ fn load_config(given: &Option<std::path::PathBuf>) -> anyhow::Result<config::Con
     let c = config::Config::load(&config_path(given))?;
     log::set_level(&c.log_level);
     server::set_allowed(&c.allowed_ips);
+    server::set_networks(c.allowed_networks.as_ref().map(|n| n.iter().map(|n| n.router.clone()).collect()));
     Ok(c)
 }
 

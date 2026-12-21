@@ -3,6 +3,8 @@
 mod cache;
 mod config;
 mod dial;
+#[cfg(windows)]
+mod gui;
 mod didl;
 mod hls;
 mod lounge;
@@ -144,6 +146,8 @@ enum Command {
         #[arg(long, hide = true)]
         error_file: Option<std::path::PathBuf>,
     },
+    /// Open the window: the service, the settings, the log (Windows).
+    Gui,
     /// Serve a video's stream without playing it anywhere (for testing).
     Serve {
         #[command(flatten)]
@@ -254,7 +258,47 @@ fn renderer_of(c: &config::Config) -> anyhow::Result<String> {
     Ok(c.device.clone())
 }
 
+/// Windows gives a program started from Explorer a console of its own (or
+/// none, by its manifest); one started from a terminal shares the
+/// terminal's.
+#[cfg(windows)]
+fn started_outside_terminal() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+    }
+    let mut pids = [0u32; 4];
+    unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) <= 1 }
+}
+
+/// The error in a message box: started from Explorer there is no console to
+/// say it in.
+#[cfg(windows)]
+fn message_box(text: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(window: isize, text: *const u16, caption: *const u16, flags: u32) -> i32;
+    }
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    // MB_ICONERROR
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide("Cast Relay").as_ptr(), 0x10) };
+}
+
 fn main() -> anyhow::Result<()> {
+    // Started without anything from Explorer (a double click, a shortcut):
+    // the window. From a terminal it is a command line tool (`gui` opens
+    // the window there).
+    #[cfg(windows)]
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if args.len() == 1 && started_outside_terminal() {
+            if let Err(e) = gui::run(None) {
+                message_box(&format!("Cast Relay se nepodařilo spustit / could not start:\n\n{e:#}"));
+                return Err(e);
+            }
+            return Ok(());
+        }
+    }
     let cli = Cli::parse();
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
     match cli.command {
@@ -323,6 +367,10 @@ fn main() -> anyhow::Result<()> {
         Command::Service { action, user_sid, from, error_file } => {
             service::run(&action, service::Elevated { user_sid, from, error_file })?
         }
+        #[cfg(windows)]
+        Command::Gui => gui::run(cli.config.clone())?,
+        #[cfg(not(windows))]
+        Command::Gui => anyhow::bail!("the window is only on Windows so far"),
         Command::Pause { device } => renderer::find(&agent, &device)?.pause(&agent)?,
         Command::Resume { device } => renderer::find(&agent, &device)?.play(&agent)?,
         Command::Seek { device, to } => {

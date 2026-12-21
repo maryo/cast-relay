@@ -13,4 +13,11 @@ fn main() {
         }
         None => std::fs::write(&out, b"").unwrap(),
     }
+    // the manifest: no console window when started from Explorer (see the file)
+    println!("cargo:rerun-if-changed=package/cast-relay.exe.manifest");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("package/cast-relay.exe.manifest");
+        println!("cargo:rustc-link-arg-bin=cast-relay=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=cast-relay=/MANIFESTINPUT:{}", manifest.display());
+    }
 }

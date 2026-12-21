@@ -1,0 +1,796 @@
+//! Windows GUI (WinUI 3 through windows-reactor, as Episodist's): the
+//! service (its state, install, start, stop), the settings and the log.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use windows_reactor::*;
+
+use crate::config::Config;
+use crate::service::{self, State};
+
+// ------------------------------------------------------------------ language
+
+static CZECH: AtomicBool = AtomicBool::new(false);
+
+fn set_language() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // LANG_CZECH = 0x05; everything else gets English
+    CZECH.store((unsafe { GetUserDefaultUILanguage() } & 0x3ff) == 0x05, Ordering::Relaxed);
+}
+
+/// Czech or English text, by the Windows display language.
+fn tr(cs: &'static str, en: &'static str) -> &'static str {
+    if CZECH.load(Ordering::Relaxed) { cs } else { en }
+}
+
+/// As Windows is set; for testing the look: CAST_RELAY_THEME=dark|light.
+fn theme() -> WindowTheme {
+    match std::env::var("CAST_RELAY_THEME").as_deref() {
+        Ok("dark") => WindowTheme::Dark,
+        Ok("light") => WindowTheme::Light,
+        _ => WindowTheme::System,
+    }
+}
+
+/// Tooltips that wrap (Reactor's own cut a long line off), as Episodist's.
+trait WrappedTip: TooltipExt {
+    fn tip(self, value: impl AsRef<str>) -> View {
+        self.tooltip_with(Tooltip::rich(TextBlock::new().text(value.as_ref()).text_wrapping(TextWrapping::Wrap)))
+    }
+}
+
+impl<T: TooltipExt> WrappedTip for T {}
+
+/// Wraps a tooltip's text at about `width` characters.
+fn wrap(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut line = 0;
+    for word in text.split(' ') {
+        if line > 0 && line + 1 + word.chars().count() > width {
+            out.push('\n');
+            line = 0;
+        } else if line > 0 {
+            out.push(' ');
+            line += 1;
+        }
+        out.push_str(word);
+        line += word.chars().count();
+    }
+    out
+}
+
+// ------------------------------------------------------------------ entry point
+
+#[derive(Clone, PartialEq)]
+pub struct Input {
+    /// --config: the settings to edit instead of the service's or the user's.
+    config: Option<PathBuf>,
+}
+
+pub fn run(config: Option<PathBuf>) -> anyhow::Result<()> {
+    hide_console();
+    set_language();
+    let policy = WindowPolicy::new().client_size(720.0, 640.0).minimum_client_size(560.0, 420.0);
+    App::run_component_with_policy::<MainWindow>(Input { config }, policy)
+        .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))
+}
+
+/// Started from Explorer or by a double click, the console window would
+/// stay open behind ours.
+fn hide_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut pids = [0u32; 4];
+    // only this process on the console: nobody started us from a terminal
+    if unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) } == 1 {
+        unsafe { FreeConsole() };
+    }
+}
+
+/// The settings the window edits: --config's, else the service's when it is
+/// installed (it runs with them), else the user's.
+fn config_path(input: &Input, state: Option<State>) -> PathBuf {
+    match (&input.config, state) {
+        (Some(c), _) => c.clone(),
+        (None, Some(s)) if s != State::NotInstalled => service::config_path(),
+        _ => Config::default_path(),
+    }
+}
+
+// ------------------------------------------------------------------ the window
+
+/// Heights offered for the picture and the source.
+const HEIGHTS: [u32; 4] = [720, 1080, 1440, 2160];
+/// Containers offered, as config.json has them.
+const CONTAINERS: [&str; 2] = ["matroska", "mpegts"];
+
+/// The log's last lines shown.
+const LOG_LINES: usize = 400;
+
+/// A device found on the network: its name and address.
+#[derive(Clone)]
+struct Device {
+    label: String,
+    ip: String,
+}
+
+enum Msg {
+    Tab(String),
+    Poll,
+    State(Result<State, String>),
+    Log(String),
+    Service(&'static str),
+    ServiceDone(Result<(), String>),
+    Search,
+    Devices(Vec<Device>),
+    Device(Option<usize>),
+    Name(String),
+    MaxHeight(Option<usize>),
+    SourceHeight(Option<usize>),
+    OriginalAudio(bool),
+    AudioLanguages(String),
+    SubtitleLanguages(String),
+    AutomaticSubtitles(bool),
+    Container(Option<usize>),
+    BurnIn(bool),
+    Port(String),
+    Ffmpeg(String),
+    Save,
+    Saved(Result<(), String>),
+    CloseError,
+}
+
+struct MainWindow {
+    state: Option<State>,
+    /// What the service is being asked to do (install, start, …).
+    busy: Option<&'static str>,
+    service_task: Option<ComponentTask>,
+    poll: Option<ComponentTimer>,
+    poll_task: Option<ComponentTask>,
+    error: Option<String>,
+    tab: usize,
+    log: String,
+    /// The settings file and what it has; the form's values.
+    path: PathBuf,
+    saved: Config,
+    config: Config,
+    audio_languages: String,
+    subtitle_languages: String,
+    port: String,
+    devices: Vec<Device>,
+    search_task: Option<ComponentTask>,
+}
+
+fn languages(v: &[String]) -> String {
+    v.join(", ")
+}
+
+fn parse_languages(s: &str) -> Vec<String> {
+    s.split([',', ' ', ';']).map(str::trim).filter(|l| !l.is_empty()).map(str::to_lowercase).collect()
+}
+
+impl MainWindow {
+    fn load(&mut self, path: PathBuf) {
+        let config = Config::load(&path).unwrap_or_else(|e| {
+            self.error = Some(format!("{e:#}"));
+            Config::default()
+        });
+        self.audio_languages = languages(&config.preferred_audio_languages);
+        self.subtitle_languages = languages(&config.preferred_subtitle_languages);
+        self.port = config.port.to_string();
+        self.saved = config.clone();
+        self.config = config;
+        self.path = path;
+    }
+
+    /// The form as a config; None while the port is not a number.
+    fn edited(&self) -> Option<Config> {
+        let mut c = self.config.clone();
+        c.preferred_audio_languages = parse_languages(&self.audio_languages);
+        c.preferred_subtitle_languages = parse_languages(&self.subtitle_languages);
+        c.port = self.port.trim().parse().ok().filter(|p| *p > 0)?;
+        if c.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+            c.name = None;
+        }
+        Some(c)
+    }
+
+    fn changed(&self) -> bool {
+        self.edited().is_some_and(|c| c != self.saved)
+    }
+
+    fn poll_now(&mut self, context: &ComponentContext<Self>) {
+        let want_log = self.tab == 1;
+        let log_path = service::log_path();
+        self.poll_task = Some(context.spawn_background(move |_| {
+            if want_log {
+                return Msg::Log(read_log(&log_path));
+            }
+            Msg::State(service::state().map_err(|e| format!("{e:#}")))
+        }));
+        self.poll = Some(context.set_timeout(Duration::from_secs(2), Msg::Poll));
+    }
+
+    fn search(&mut self, context: &ComponentContext<Self>) {
+        // the set TV asked directly too: a search to all may go out on
+        // another network (a VPN's)
+        let set: Option<std::net::IpAddr> = self.config.device.trim().parse().ok();
+        self.search_task = Some(context.spawn_background(move |_| {
+            let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
+            let mut found = Vec::new();
+            let mut locations = crate::renderer::search(None, Duration::from_secs(3)).unwrap_or_default();
+            if let Some(ip) = set {
+                locations.extend(crate::renderer::search(Some(ip), Duration::from_secs(2)).unwrap_or_default());
+            }
+            {
+                for l in locations {
+                    if let Ok(r) = crate::renderer::Renderer::fetch(&agent, &l) {
+                        let ip = r.ip().map(|i| i.to_string()).unwrap_or_default();
+                        if !found.iter().any(|d: &Device| d.ip == ip) {
+                            found.push(Device { label: format!("{} ({ip})", r.friendly_name), ip });
+                        }
+                    }
+                }
+            }
+            Msg::Devices(found)
+        }));
+    }
+
+    /// The devices to pick from: those found, and the set one when it isn't
+    /// among them (off, or named otherwise than by its address).
+    fn device_items(&self) -> (Vec<String>, Option<usize>) {
+        let mut items: Vec<String> = self.devices.iter().map(|d| d.label.clone()).collect();
+        let current = self.config.device.trim();
+        let mut selected = self.devices.iter().position(|d| d.ip == current);
+        if selected.is_none() && !current.is_empty() {
+            items.insert(0, current.to_string());
+            selected = Some(0);
+        }
+        (items, selected)
+    }
+}
+
+/// The log's last lines.
+fn read_log(path: &std::path::Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(128 * 1024)));
+    let mut bytes = Vec::new();
+    let _ = f.read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes).replace('\r', "");
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(LOG_LINES)..].join("\n")
+}
+
+impl Component for MainWindow {
+    type Input = Input;
+    type Message = Msg;
+
+    fn create(input: &Input, context: &ComponentContext<Self>) -> Self {
+        let mut me = MainWindow {
+            state: None,
+            busy: None,
+            service_task: None,
+            poll: None,
+            poll_task: None,
+            error: None,
+            tab: 0,
+            log: String::new(),
+            path: PathBuf::new(),
+            saved: Config::default(),
+            config: Config::default(),
+            audio_languages: String::new(),
+            subtitle_languages: String::new(),
+            port: String::new(),
+            devices: Vec::new(),
+            search_task: None,
+        };
+        // the service's state first: it says which settings to edit
+        let state = service::state().ok();
+        me.state = state;
+        me.load(config_path(input, state));
+        me.poll_now(context);
+        me.search(context);
+        me
+    }
+
+    fn update(&mut self, message: Msg, context: &ComponentContext<Self>) {
+        match message {
+            Msg::Tab(t) => {
+                self.tab = if t == tr("Log", "Log") { 1 } else { 0 };
+                self.poll_now(context);
+            }
+            Msg::Poll => self.poll_now(context),
+            Msg::State(Ok(s)) => {
+                let installed_now = self.state == Some(State::NotInstalled) && s != State::NotInstalled;
+                self.state = Some(s);
+                // installed: from now on the service's settings (the user's copied there)
+                if installed_now && !self.changed() {
+                    self.load(config_path(context.input(), Some(s)));
+                }
+            }
+            Msg::State(Err(_)) => self.state = None,
+            Msg::Log(l) => {
+                self.log = l;
+                // the state too, now and then: the bar shows it on every tab
+                self.poll_task = Some(context.spawn_background(|_| Msg::State(service::state().map_err(|e| format!("{e:#}")))));
+            }
+            Msg::Service(action) => {
+                self.busy = Some(action);
+                self.error = None;
+                self.service_task = Some(context.spawn_background(move |_| {
+                    Msg::ServiceDone(service::run(action, service::Elevated::default()).map_err(|e| format!("{e:#}")))
+                }));
+            }
+            Msg::ServiceDone(result) => {
+                let action = self.busy.take();
+                if let Err(e) = result {
+                    if e != "cancelled" {
+                        self.error = Some(e);
+                    }
+                }
+                let state = service::state().ok();
+                self.state = state;
+                if matches!(action, Some("install" | "uninstall")) && !self.changed() {
+                    self.load(config_path(context.input(), state));
+                }
+            }
+            Msg::Search => {
+                self.devices.clear();
+                self.search(context);
+            }
+            Msg::Devices(d) => {
+                self.devices = d;
+                self.search_task = None;
+            }
+            Msg::Device(Some(i)) => {
+                let (items, _) = self.device_items();
+                if let Some(label) = items.get(i) {
+                    if let Some(d) = self.devices.iter().find(|d| &d.label == label) {
+                        self.config.device = d.ip.clone();
+                    }
+                }
+            }
+            Msg::Device(None) => {}
+            Msg::Name(n) => self.config.name = Some(n),
+            Msg::MaxHeight(i) => {
+                if let Some(h) = i.and_then(|i| HEIGHTS.get(i)) {
+                    self.config.max_height = *h;
+                }
+            }
+            Msg::SourceHeight(i) => {
+                if let Some(h) = i.and_then(|i| HEIGHTS.get(i)) {
+                    self.config.source_height = *h;
+                }
+            }
+            Msg::OriginalAudio(v) => self.config.prefer_original_audio = v,
+            Msg::AudioLanguages(s) => self.audio_languages = s,
+            Msg::SubtitleLanguages(s) => self.subtitle_languages = s,
+            Msg::AutomaticSubtitles(v) => self.config.automatic_subtitles = v,
+            Msg::Container(i) => {
+                if let Some(c) = i.and_then(|i| CONTAINERS.get(i)) {
+                    self.config.container = c.to_string();
+                }
+            }
+            Msg::BurnIn(v) => self.config.burn_in_subtitles = v,
+            Msg::Port(p) => self.port = p,
+            Msg::Ffmpeg(f) => self.config.ffmpeg = f,
+            Msg::Save => {
+                let Some(c) = self.edited() else { return };
+                let path = self.path.clone();
+                // the running service takes them when restarted
+                let restart = self.state == Some(State::Running) && path == service::config_path();
+                self.busy = Some(if restart { "restart" } else { "save" });
+                self.error = None;
+                self.service_task = Some(context.spawn_background(move |_| {
+                    let r = c.save(&path).and_then(|()| if restart { service::run("restart", service::Elevated::default()) } else { Ok(()) });
+                    Msg::Saved(r.map_err(|e| format!("{e:#}")))
+                }));
+            }
+            Msg::Saved(r) => {
+                self.busy = None;
+                match r {
+                    Ok(()) => {
+                        let path = self.path.clone();
+                        self.load(path);
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+                self.state = service::state().ok();
+            }
+            Msg::CloseError => self.error = None,
+        }
+    }
+
+    fn view(&self, _input: &Input, context: &mut ViewContext<Self>) -> View {
+        context.window_visuals(WindowVisuals::new().backdrop(SystemBackdrop::Mica).theme(theme()));
+        context.window_title("Cast Relay");
+        let title_bar = TitleBar::new().title("Cast Relay");
+        let content = Grid::new()
+            .margin(Thickness::new(16.0, 4.0, 16.0, 16.0))
+            .row_spacing(10.0)
+            .rows([GridLength::Auto, GridLength::Auto, GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .children((
+                self.service_bar(context),
+                Border::new().grid_row(1).content(self.error_bar(context)),
+                SelectorBar::new()
+                    .grid_row(2)
+                    .margin(Thickness::new(-12.0, 0.0, 0.0, 0.0))
+                    .items(
+                        [tr("Nastavení", "Settings"), tr("Log", "Log")]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| -> View { SelectorBarItem::new().text(*t).is_selected(i == self.tab).into() })
+                            .collect::<Vec<View>>(),
+                    )
+                    .on_selected_text_changed(context.callback(|t: Option<Rc<str>>| Msg::Tab(t.map(|t| t.to_string()).unwrap_or_default()))),
+                Border::new().grid_row(3).content(if self.tab == 1 { self.log_view() } else { self.settings_view(context) }),
+                Border::new().grid_row(4).content(if self.tab == 1 { Border::new().into() } else { self.save_bar(context) }),
+            ));
+        Grid::new().rows([GridLength::Auto, GridLength::STAR]).children((title_bar, Border::new().grid_row(1).content(content))).into()
+    }
+}
+
+impl MainWindow {
+    /// The service: its state and what can be done with it.
+    fn service_bar(&self, context: &ViewContext<Self>) -> View {
+        let button = |text: &'static str, action: &'static str, accent: bool| -> View {
+            let mut b = Button::new().content(text).is_enabled(self.busy.is_none()).on_click(context.callback(move |()| Msg::Service(action)));
+            if accent {
+                b = b.style(ButtonStyle::Accent);
+            }
+            b.into()
+        };
+        let (glyph, text): (&str, String) = match (self.busy, self.state) {
+            (Some(a), _) => (
+                "",
+                match a {
+                    "install" => tr("Instaluji službu…", "Installing the service…"),
+                    "uninstall" => tr("Odinstalovávám službu…", "Uninstalling the service…"),
+                    "start" => tr("Spouštím službu…", "Starting the service…"),
+                    "stop" => tr("Zastavuji službu…", "Stopping the service…"),
+                    "restart" => tr("Restartuji službu…", "Restarting the service…"),
+                    _ => tr("Ukládám…", "Saving…"),
+                }
+                .to_string(),
+            ),
+            (None, Some(State::Running)) => ("\u{E73E}", tr("Služba běží: Cast Relay přijímá casty z telefonů.", "The service is running: Cast Relay receives casts from phones.").into()),
+            (None, Some(State::Stopped)) => ("\u{E769}", tr("Služba je zastavená.", "The service is stopped.").into()),
+            (None, Some(State::Starting)) => ("", tr("Služba se spouští…", "The service is starting…").into()),
+            (None, Some(State::Stopping)) => ("", tr("Služba se zastavuje…", "The service is stopping…").into()),
+            (None, Some(State::NotInstalled)) => (
+                "\u{E946}",
+                tr(
+                    "Služba není nainstalovaná: Cast Relay běží jen, když ho spustíte.",
+                    "The service is not installed: Cast Relay runs only when you start it.",
+                )
+                .into(),
+            ),
+            (None, None) => ("\u{E783}", tr("Stav služby se nepodařilo zjistit.", "The service's state is unknown.").into()),
+        };
+        let icon: View = if glyph.is_empty() {
+            ProgressRing::new().is_active(true).width(16.0).height(16.0).into()
+        } else {
+            FontIcon::new().glyph(glyph).font_size(16.0).into()
+        };
+        let buttons: Vec<View> = match self.state {
+            _ if self.busy.is_some() => Vec::new(),
+            Some(State::NotInstalled) => vec![button(tr("Nainstalovat", "Install"), "install", true)],
+            Some(State::Running) => vec![
+                button(tr("Restartovat", "Restart"), "restart", false),
+                button(tr("Zastavit", "Stop"), "stop", false),
+                button(tr("Odinstalovat", "Uninstall"), "uninstall", false),
+            ],
+            Some(State::Stopped) => vec![button(tr("Spustit", "Start"), "start", true), button(tr("Odinstalovat", "Uninstall"), "uninstall", false)],
+            _ => Vec::new(),
+        };
+        Border::new()
+            .padding(Thickness::new(14.0, 10.0, 10.0, 10.0))
+            .corner_radius(6.0)
+            .background(Color::argb(0x18, 0x80, 0x80, 0x80))
+            .content(
+                Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(12.0).children((
+                    Border::new().vertical_alignment(VerticalAlignment::Center).content(icon),
+                    TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center),
+                    StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(8.0).children(buttons),
+                )),
+            )
+            .tip(wrap(
+                tr(
+                    "Služba Windows „Cast Relay“ běží na pozadí od startu počítače, i když toto okno nikdo neotevře. Instalace si řekne o práva správce, přidá výjimku do firewallu a nastavení odtud převezme.",
+                    "The Windows service “Cast Relay” runs in the background from the computer's start, with this window closed. Installing asks for administrator rights, adds the firewall's rule and takes over these settings.",
+                ),
+                60,
+            ))
+    }
+
+    fn error_bar(&self, context: &ViewContext<Self>) -> View {
+        match &self.error {
+            Some(e) => InfoBar::new()
+                .is_open(true)
+                .severity(InfoBarSeverity::Error)
+                .title(tr("Chyba", "Error"))
+                .message(e.as_str())
+                .on_closed(context.callback(|_| Msg::CloseError))
+                .into(),
+            None => Border::new().into(),
+        }
+    }
+
+    fn settings_view(&self, context: &ViewContext<Self>) -> View {
+        let heading = |t: &'static str, row: i32| -> View {
+            TextBlock::new()
+                .grid_row(row)
+                .text(t)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into()
+        };
+        let height_items = |h: u32| -> (Vec<String>, Option<usize>) {
+            (HEIGHTS.iter().map(|h| format!("{h}p")).collect(), HEIGHTS.iter().position(|x| *x == h))
+        };
+        let (device_items, device_selected) = self.device_items();
+        let (max_items, max_sel) = height_items(self.config.max_height);
+        let (src_items, src_sel) = height_items(self.config.source_height);
+        let searching = self.search_task.is_some();
+        let rows: Vec<View> = vec![
+            heading(tr("Televize", "TV"), 0),
+            Grid::new()
+                .grid_row(0)
+                .grid_column(1)
+                .columns([GridLength::STAR, GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    ComboBox::new()
+                        .horizontal_alignment(HorizontalAlignment::Stretch)
+                        .items_source(device_items)
+                        .selected_index(device_selected)
+                        .placeholder_text(if searching { tr("Hledám televize…", "Looking for TVs…") } else { tr("Žádná nenalezena", "None found") })
+                        .on_selection_changed(context.callback(Msg::Device))
+                        .tip(wrap(
+                            tr(
+                                "Televize (DLNA přehrávač), na které se casty přehrávají. Musí být zapnutá, aby se našla.",
+                                "The TV (a DLNA renderer) casts play on. It must be on to be found.",
+                            ),
+                            50,
+                        )),
+                    Button::new()
+                        .grid_column(1)
+                        .content(tr("Hledat znovu", "Look again"))
+                        .is_enabled(!searching)
+                        .on_click(context.callback(|()| Msg::Search)),
+                ))
+                .into(),
+            heading(tr("Jméno v telefonu", "Name on phones"), 1),
+            TextBox::new()
+                .grid_row(1)
+                .grid_column(1)
+                .text(self.config.name.clone().unwrap_or_default())
+                .placeholder_text(tr("Podle televize, např. [TV]Samsung LED55 (Full HD)", "The TV's, e.g. [TV]Samsung LED55 (Full HD)"))
+                .on_text_changed(context.callback(|t: Rc<str>| Msg::Name(t.to_string())))
+                .tip(wrap(
+                    tr(
+                        "Jak se Cast Relay ukáže v aplikaci YouTube. Prázdné: jméno televize a kvalita.",
+                        "How Cast Relay shows in the YouTube app. Empty: the TV's name and the quality.",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Výška obrazu", "Picture height"), 2),
+            ComboBox::new()
+                .grid_row(2)
+                .grid_column(1)
+                .items_source(max_items)
+                .selected_index(max_sel)
+                .on_selection_changed(context.callback(Msg::MaxHeight))
+                .tip(wrap(tr("Rozlišení videa pro televizi; vyšší se zmenší.", "The video's resolution for the TV; higher ones are scaled down."), 50))
+                .into(),
+            heading(tr("Nejvyšší zdroj", "Highest source"), 3),
+            ComboBox::new()
+                .grid_row(3)
+                .grid_column(1)
+                .items_source(src_items)
+                .selected_index(src_sel)
+                .on_selection_changed(context.callback(Msg::SourceHeight))
+                .tip(wrap(
+                    tr(
+                        "Nejvyšší rozlišení, které se z YouTube stáhne. Vyšší než výška obrazu se zmenší a má víc detailů (YouTube má nad 1080p lepší kódování).",
+                        "The highest resolution fetched from YouTube. Above the picture height it is scaled down, with more detail (YouTube codes it better above 1080p).",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Zvuk", "Audio"), 4),
+            CheckBox::new()
+                .grid_row(4)
+                .grid_column(1)
+                .is_checked(self.config.prefer_original_audio)
+                .content(tr("Původní zvuk jako výchozí", "The original audio first"))
+                .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::OriginalAudio(v.unwrap_or(false))))
+                .tip(wrap(
+                    tr(
+                        "YouTube přidává k mnoha videím automatický dabing. Zaškrtnuté: hraje původní zvuk, dabing jde přepnout na televizi.",
+                        "YouTube adds automatic dubs to many videos. Checked: the original audio plays, dubs can be switched to on the TV.",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Další zvukové stopy", "More audio tracks"), 5),
+            TextBox::new()
+                .grid_row(5)
+                .grid_column(1)
+                .text(self.audio_languages.as_str())
+                .placeholder_text("cs, en")
+                .on_text_changed(context.callback(|t: Rc<str>| Msg::AudioLanguages(t.to_string())))
+                .tip(wrap(
+                    tr(
+                        "Jazyky zvukových stop, které se přidají, když je video má (kódy jako cs, en). Na televizi se přepínají ovladačem.",
+                        "Languages of audio tracks added when the video has them (codes such as cs, en). They are switched on the TV's remote.",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Titulky", "Subtitles"), 6),
+            TextBox::new()
+                .grid_row(6)
+                .grid_column(1)
+                .text(self.subtitle_languages.as_str())
+                .placeholder_text("cs, en")
+                .on_text_changed(context.callback(|t: Rc<str>| Msg::SubtitleLanguages(t.to_string())))
+                .tip(wrap(
+                    tr(
+                        "Jazyky titulků v pořadí, jak je chcete (kódy jako cs, en). Prázdné: žádné. Volba v telefonu má přednost.",
+                        "Subtitle languages in the order wanted (codes such as cs, en). Empty: none. The phone's choice comes first.",
+                    ),
+                    50,
+                ))
+                .into(),
+            CheckBox::new()
+                .grid_row(7)
+                .grid_column(1)
+                .is_checked(self.config.automatic_subtitles)
+                .content(tr("Automatické titulky YouTube", "YouTube's automatic subtitles"))
+                .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::AutomaticSubtitles(v.unwrap_or(false))))
+                .tip(wrap(
+                    tr(
+                        "Rozpoznaná řeč, když video nemá vlastní titulky v žádném z jazyků. Bývají nepřesné a se zvukovými poznámkami („[hudba]“).",
+                        "Recognized speech when the video has no own subtitles in any of the languages. Often wrong, with sound notes (“[music]”).",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Formát", "Format"), 8),
+            ComboBox::new()
+                .grid_row(8)
+                .grid_column(1)
+                .items_source(vec![
+                    tr("Matroska (titulky a zvuk se přepínají na televizi)", "Matroska (subtitles and audio switched on the TV)").to_string(),
+                    "MPEG-TS".to_string(),
+                ])
+                .selected_index(CONTAINERS.iter().position(|c| *c == self.config.container))
+                .on_selection_changed(context.callback(Msg::Container))
+                .tip(wrap(
+                    tr(
+                        "Matroska nese titulky v sobě, takže je televize umí zapnout, vypnout a přepnout ovladačem. MPEG-TS je pro televize, které Matrosku nepřehrají.",
+                        "Matroska carries the subtitles in it, so the TV switches them on, off and between languages on its remote. MPEG-TS is for TVs that don't play Matroska.",
+                    ),
+                    50,
+                ))
+                .into(),
+            CheckBox::new()
+                .grid_row(9)
+                .grid_column(1)
+                .is_checked(self.config.burn_in_subtitles)
+                .content(tr("Vypálit titulky do obrazu", "Burn the subtitles into the picture"))
+                .on_is_checked_changed(context.callback(|v: Option<bool>| Msg::BurnIn(v.unwrap_or(false))))
+                .tip(wrap(
+                    tr(
+                        "Titulky jako součást obrazu, vždy zobrazené: pro televize, které titulky neukazují. Vypnout je pak nejde.",
+                        "Subtitles as part of the picture, always shown: for TVs that show no subtitles. They can't be switched off then.",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Port", "Port"), 10),
+            TextBox::new()
+                .grid_row(10)
+                .grid_column(1)
+                .width(120.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .text(self.port.as_str())
+                .on_text_changed(context.callback(|t: Rc<str>| Msg::Port(t.to_string())))
+                .tip(wrap(
+                    tr("Port HTTP, na kterém se telefony a televize připojují (výchozí 18100).", "The HTTP port phones and the TV connect to (default 18100)."),
+                    50,
+                ))
+                .into(),
+            heading("ffmpeg", 11),
+            TextBox::new()
+                .grid_row(11)
+                .grid_column(1)
+                .text(self.config.ffmpeg.as_str())
+                .placeholder_text("ffmpeg")
+                .on_text_changed(context.callback(|t: Rc<str>| Msg::Ffmpeg(t.to_string())))
+                .tip(wrap(
+                    tr(
+                        "Program ffmpeg, který video převádí: cesta k ffmpeg.exe, nebo jen ffmpeg, když je v systémové cestě (PATH).",
+                        "The ffmpeg that converts the video: the path to ffmpeg.exe, or just ffmpeg when it is on the system's PATH.",
+                    ),
+                    50,
+                ))
+                .into(),
+        ];
+        ScrollViewer::new()
+            .content(
+                Grid::new()
+                    .margin(Thickness::new(0.0, 0.0, 16.0, 0.0))
+                    .columns([GridLength::Pixel(150.0), GridLength::STAR])
+                    .rows(vec![GridLength::Auto; 12])
+                    .column_spacing(12.0)
+                    .row_spacing(10.0)
+                    .children(rows),
+            )
+            .into()
+    }
+
+    fn save_bar(&self, context: &ViewContext<Self>) -> View {
+        let restart = self.state == Some(State::Running) && self.path == service::config_path();
+        Grid::new()
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                TextBlock::new()
+                    .text(self.path.display().to_string())
+                    .opacity(0.6)
+                    .font_size(12.0)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .tip(tr("Soubor s nastavením", "The settings file")),
+                Button::new()
+                    .grid_column(1)
+                    .style(ButtonStyle::Accent)
+                    .content(if restart { tr("Uložit a restartovat službu", "Save and restart the service") } else { tr("Uložit", "Save") })
+                    .is_enabled(self.busy.is_none() && self.changed())
+                    .on_click(context.callback(|()| Msg::Save))
+                    .tip(if restart {
+                        tr("Služba nastavení převezme po restartu; přehrávání se přeruší.", "The service takes the settings when restarted; playing stops.")
+                    } else {
+                        tr("Uložit nastavení", "Save the settings")
+                    }),
+            ))
+            .into()
+    }
+
+    fn log_view(&self) -> View {
+        let text = if self.log.is_empty() {
+            tr("Log služby je prázdný, nebo služba není nainstalovaná.", "The service's log is empty, or the service is not installed.").to_string()
+        } else {
+            self.log.clone()
+        };
+        // anchored at the bottom: new lines show, as in a terminal
+        ScrollView::new()
+            .vertical_anchor_ratio(1.0)
+            .content(
+                TextBlock::new()
+                    .text(text)
+                    .font_family("Cascadia Mono, Consolas")
+                    .font_size(12.0)
+                    .is_text_selection_enabled(true)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .margin(Thickness::new(0.0, 0.0, 16.0, 0.0)),
+            )
+            .into()
+    }
+}

@@ -1807,6 +1807,7 @@ impl MainWindow {
                 // as Windows has them: the main one first (OK, Cancel)
                 Button::new()
                     .grid_column(1)
+                    .min_width(RIGHT_BUTTON)
                     .style(ButtonStyle::Accent)
                     .content(tr("Uložit", "Save"))
                     .is_enabled(self.busy.is_none() && self.changed())
@@ -1818,6 +1819,7 @@ impl MainWindow {
                     }),
                 Button::new()
                     .grid_column(2)
+                    .min_width(RIGHT_BUTTON)
                     .content(tr("Vrátit změny", "Revert"))
                     .is_enabled(self.busy.is_none() && self.changed())
                     .on_click(context.callback(|()| Msg::Revert))

@@ -153,6 +153,7 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
     let root = cache::root();
     cache::clean(&root);
     let dir = root.join(std::process::id().to_string());
+    item.prepare(&dir);
     let downloads = item.clone();
     let server = server::StreamServer::start(port, ffmpeg.clone(), None)?;
     let ip = r.ip().context("the renderer's address")?;
@@ -178,7 +179,7 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, port: u16, ffmpeg: St
         match t.state.as_str() {
             "PLAYING" | "PAUSED_PLAYBACK" => {
                 if !played {
-                    downloads.download(&dir, &ffmpeg);
+                    downloads.download(&dir);
                 }
                 played = true
             }
@@ -223,7 +224,8 @@ fn main() -> anyhow::Result<()> {
             let root = cache::root();
             cache::clean(&root);
             let dir = root.join(std::process::id().to_string());
-            item.download(&dir, &ffmpeg);
+            item.prepare(&dir);
+            item.download(&dir);
             let server = server::StreamServer::start(port, ffmpeg, None)?;
             eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
             server.set(item);

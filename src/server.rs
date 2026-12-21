@@ -9,6 +9,8 @@ use std::time::Instant;
 use anyhow::Context;
 use tiny_http::{Header, Method, Response, Server};
 
+use std::sync::atomic::{AtomicU16, Ordering};
+
 use crate::dial::Dial;
 use crate::stream::{self, Item, RangeReader};
 
@@ -21,6 +23,15 @@ pub struct StreamServer {
     count: Mutex<u64>,
 }
 
+/// The server's port (one server a process), for ffmpeg's playlists.
+static PORT: AtomicU16 = AtomicU16::new(0);
+
+/// The base URL of a stream's HLS segments on this server ("v": the video,
+/// "a": the audio of the current item).
+pub fn hls_base(kind: &str) -> String {
+    format!("http://127.0.0.1:{}/hls/{kind}", PORT.load(Ordering::Relaxed))
+}
+
 fn header(k: &str, v: &str) -> Header {
     Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("valid header")
 }
@@ -30,6 +41,7 @@ impl StreamServer {
     pub fn start(port: u16, ffmpeg: String, dial: Option<Arc<Dial>>) -> anyhow::Result<StreamServer> {
         let server = Server::http(("0.0.0.0", port)).map_err(|e| anyhow::anyhow!("listening on port {port}: {e}"))?;
         let port = server.server_addr().to_ip().context("an IP address")?.port();
+        PORT.store(port, Ordering::Relaxed);
         let item: Arc<Mutex<Option<Item>>> = Arc::default();
         let it = item.clone();
         thread::spawn(move || {
@@ -41,6 +53,10 @@ impl StreamServer {
                     }
                 }
                 let item = it.lock().unwrap().clone();
+                if req.url().starts_with("/hls/") {
+                    thread::spawn(move || serve_segment(req, item));
+                    continue;
+                }
                 let ffmpeg = ffmpeg.clone();
                 thread::spawn(move || serve(req, item, &ffmpeg));
             }
@@ -63,6 +79,35 @@ impl StreamServer {
         let s = UdpSocket::bind(("0.0.0.0", 0))?;
         s.connect((renderer, 1900))?;
         Ok(format!("http://{}:{}/stream/{}.ts", s.local_addr()?.ip(), self.port, self.count.lock().unwrap()))
+    }
+}
+
+/// An HLS segment for ffmpeg: /hls/v/<n>.ts or /hls/a/<n>.ts of the
+/// current item.
+fn serve_segment(req: tiny_http::Request, item: Option<Item>) {
+    let path = req.url().trim_start_matches("/hls/").to_string();
+    let (kind, rest) = path.split_once('/').unwrap_or(("", ""));
+    let n: Option<usize> = rest.strip_suffix(".ts").and_then(|n| n.parse().ok());
+    let cache = item.and_then(|i| match kind {
+        "v" => i.local_video.hls(),
+        "a" => i.local_audio.hls(),
+        _ => None,
+    });
+    let (Some(cache), Some(n)) = (cache, n) else {
+        let _ = req.respond(Response::empty(404));
+        return;
+    };
+    match cache.segment(n, true).and_then(|p| Ok(std::fs::File::open(p)?)) {
+        Ok(f) => {
+            let len = f.metadata().map(|m| m.len() as usize).ok();
+            let r = Response::new(200.into(), vec![header("Content-Type", "video/mp2t")], f, len, None)
+                .with_chunked_threshold(usize::MAX);
+            let _ = req.respond(r);
+        }
+        Err(e) => {
+            eprintln!("hls {kind} segment {n}: {e:#}");
+            let _ = req.respond(Response::empty(502));
+        }
     }
 }
 

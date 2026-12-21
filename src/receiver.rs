@@ -410,6 +410,7 @@ impl Ctx {
         let item = Item::new(choice);
         let size = item.size;
         let dir = cache::root().join(format!("{}-{video_id}", std::process::id()));
+        item.prepare(&dir);
         self.server.set(item.clone());
         let stream_url = self.server.url_for(self.renderer_ip)?;
         {
@@ -482,7 +483,7 @@ impl Ctx {
                         find_next = true;
                         // the streams on the disk once it plays, for quick seeks
                         if let (Some(item), Some(dir)) = (&st_item, &st_dir) {
-                            item.download(dir, &self.opts.ffmpeg);
+                            item.download(dir);
                         }
                     }
                 }

@@ -1,12 +1,15 @@
 //! An HLS stream's segments downloaded in the background, gently, from
-//! where it plays: ffmpeg is given the playlist with the segments already
-//! on the disk as local files and the rest from the server, so that a seek
-//! into what is downloaded is quick before the whole stream is.
+//! where it plays. ffmpeg is given a playlist whose segments are served by
+//! castrelay (/hls/...): from the disk when downloaded, else fetched whole
+//! from the server first. A seek into what is downloaded is quick before
+//! the whole stream is, and ffmpeg never reads YouTube slowly: a connection
+//! it left open while the renderer paused was closed by YouTube, and the
+//! video stalled when it read on.
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -93,9 +96,8 @@ impl Playlist {
         self.segments.iter().rposition(|s| s.start <= t).unwrap_or(0)
     }
 
-    /// The playlist with the segments `local` says are on the disk as
-    /// their files.
-    pub fn render(&self, local: impl Fn(usize) -> Option<PathBuf>) -> String {
+    /// The playlist with each segment's URI as `uri` gives it.
+    pub fn render(&self, uri: impl Fn(usize) -> String) -> String {
         let mut o = String::from("#EXTM3U\n");
         for h in &self.header {
             o += h;
@@ -106,11 +108,7 @@ impl Playlist {
                 o += t;
                 o.push('\n');
             }
-            match local(i) {
-                // its name: the playlist is in the same folder
-                Some(p) => o += &p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                None => o += &s.url,
-            }
+            o += &uri(i);
             o.push('\n');
         }
         if self.end {
@@ -123,16 +121,24 @@ impl Playlist {
 /// The segments of a stream, downloading.
 pub struct SegmentCache {
     pub playlist: Playlist,
+    stream: Stream,
     dir: PathBuf,
     done: Vec<Mutex<bool>>,
     /// Where to download from next (where it plays).
     next: AtomicUsize,
     renders: AtomicU64,
+    /// Whether the background download runs (once the video plays).
+    active: AtomicBool,
 }
 
 impl SegmentCache {
     fn segment_path(&self, i: usize) -> PathBuf {
         self.dir.join(format!("{i:05}.ts"))
+    }
+
+    /// Starts the background download.
+    pub fn activate(&self) {
+        self.active.store(true, Ordering::Relaxed);
     }
 
     /// Downloads from the segment at `t` seconds next (a renderer plays
@@ -141,13 +147,29 @@ impl SegmentCache {
         self.next.store(self.playlist.index_at(t), Ordering::Relaxed);
     }
 
-    /// A playlist file for ffmpeg now: the downloaded segments local.
-    pub fn playlist_file(&self) -> std::io::Result<PathBuf> {
+    /// A playlist file for ffmpeg, its segments at `base`/<n>.ts (castrelay's
+    /// server, see segment).
+    pub fn playlist_file(&self, base: &str) -> std::io::Result<PathBuf> {
         let n = self.renders.fetch_add(1, Ordering::Relaxed);
         let path = self.dir.join(format!("playlist-{n}.m3u8"));
-        let text = self.playlist.render(|i| (*self.done[i].lock().unwrap()).then(|| self.segment_path(i)));
-        fs::write(&path, text)?;
+        fs::write(&path, self.playlist.render(|i| format!("{base}/{i}.ts")))?;
         Ok(path)
+    }
+
+    /// The file of segment `i`: downloaded now when it isn't yet (others
+    /// wanting it wait). `playing`: ffmpeg wants it, so the background
+    /// download goes on after it.
+    pub fn segment(&self, i: usize, playing: bool) -> anyhow::Result<PathBuf> {
+        let done = self.done.get(i).context("no such segment")?;
+        if playing {
+            self.next.store(i + 1, Ordering::Relaxed);
+        }
+        let mut d = done.lock().unwrap();
+        if !*d {
+            self.fetch(i)?;
+            *d = true;
+        }
+        Ok(self.segment_path(i))
     }
 
     fn pick(&self) -> Option<usize> {
@@ -156,9 +178,10 @@ impl SegmentCache {
         (from..n).chain(0..from).find(|&i| !*self.done[i].lock().unwrap())
     }
 
-    fn fetch(&self, agent: &ureq::Agent, s: &Stream, i: usize) -> anyhow::Result<()> {
+    fn fetch(&self, i: usize) -> anyhow::Result<()> {
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
         let mut req = agent.get(&self.playlist.segments[i].url);
-        if let Some(ua) = s.headers.get("User-Agent") {
+        if let Some(ua) = self.stream.headers.get("User-Agent") {
             req = req.set("User-Agent", ua);
         }
         let mut buf = Vec::new();
@@ -167,29 +190,38 @@ impl SegmentCache {
         let part = path.with_extension("part");
         fs::write(&part, &buf)?;
         fs::rename(&part, &path)?;
-        *self.done[i].lock().unwrap() = true;
         Ok(())
     }
 
     /// Downloads the segments, gently (READ_RATE after BURST seconds),
     /// from where it plays; gives up on a segment after a few tries.
-    fn run(self: Arc<Self>, s: Stream) {
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
+    fn run(self: Arc<Self>) {
+        while !self.active.load(Ordering::Relaxed) {
+            if Arc::strong_count(&self) == 1 {
+                return; // the video is gone
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        let s = self.stream.clone();
         let begun = Instant::now();
         let mut seconds = 0.0;
         let mut failures = 0;
         while let Some(i) = self.pick() {
-            match self.fetch(&agent, &s, i) {
-                Ok(()) => {
+            if Arc::strong_count(&self) == 1 {
+                return; // the video is gone
+            }
+            match self.segment(i, false) {
+                Ok(_) => {
                     failures = 0;
                     seconds += self.playlist.segments[i].duration;
-                    self.next.store(i + 1, Ordering::Relaxed);
+                    // on after it, unless playing moved elsewhere meanwhile
+                    let _ = self.next.compare_exchange(i, i + 1, Ordering::Relaxed, Ordering::Relaxed);
                 }
                 Err(e) => {
                     failures += 1;
                     eprintln!("hls {}: segment {i}: {e:#}", s.format_id);
                     if failures >= 5 {
-                        eprintln!("hls {}: giving up downloading; the rest plays from the server", s.format_id);
+                        eprintln!("hls {}: giving up downloading in the background; segments are fetched as they play", s.format_id);
                         return;
                     }
                     thread::sleep(Duration::from_secs(2 * failures));
@@ -205,8 +237,8 @@ impl SegmentCache {
     }
 }
 
-/// Fetches the playlist of `s` and starts downloading its segments into
-/// `dir`.
+/// Fetches the playlist of `s`; its segments download into `dir` once the
+/// cache is activated.
 pub fn start(s: &Stream, dir: &Path) -> anyhow::Result<Arc<SegmentCache>> {
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
     let text = agent.get(&s.url).call().context("fetching the HLS playlist")?.into_string()?;
@@ -216,14 +248,15 @@ pub fn start(s: &Stream, dir: &Path) -> anyhow::Result<Arc<SegmentCache>> {
     let n = playlist.segments.len();
     let cache = Arc::new(SegmentCache {
         playlist,
+        stream: s.clone(),
         dir,
         done: (0..n).map(|_| Mutex::new(false)).collect(),
         next: AtomicUsize::new(0),
         renders: AtomicU64::new(0),
+        active: AtomicBool::new(false),
     });
     let c = cache.clone();
-    let s = s.clone();
-    thread::spawn(move || c.run(s));
+    thread::spawn(move || c.run());
     Ok(cache)
 }
 
@@ -250,10 +283,10 @@ mod tests {
     #[test]
     fn renders_local_segments() {
         let p = parse("https://h/list.m3u8", PL).unwrap();
-        let r = p.render(|i| (i == 1).then(|| PathBuf::from("/t/00001.ts")));
+        let r = p.render(|i| format!("http://127.0.0.1:1/hls/v/{i}.ts"));
         assert!(r.starts_with("#EXTM3U\n#EXT-X-VERSION:3\n"));
-        assert!(r.contains("#EXTINF:5.5,\n00001.ts\n"));
-        assert!(r.contains("#EXTINF:4.0,\nhttps://h/seg/0\n"));
+        assert!(r.contains("#EXTINF:5.5,\nhttp://127.0.0.1:1/hls/v/1.ts\n"));
+        assert!(r.contains("#EXTINF:4.0,\nhttp://127.0.0.1:1/hls/v/0.ts\n"));
         assert!(r.ends_with("#EXT-X-ENDLIST\n"));
     }
 

@@ -69,11 +69,21 @@ pub struct Item {
 }
 
 impl Item {
-    /// Downloads the streams into `dir` in the background (see cache).
-    pub fn download(&self, dir: &std::path::Path, ffmpeg: &str) {
-        crate::cache::start(&self.choice.video, dir, ffmpeg, &self.local_video);
+    /// Prepares the streams' local copies in `dir` (see cache): before the
+    /// renderer reads the stream.
+    pub fn prepare(&self, dir: &std::path::Path) {
+        crate::cache::prepare(&self.choice.video, dir, &self.local_video);
         if let Some(a) = &self.choice.audio {
-            crate::cache::start(a, dir, ffmpeg, &self.local_audio);
+            crate::cache::prepare(a, dir, &self.local_audio);
+        }
+    }
+
+    /// Downloads the streams into `dir` in the background (see cache):
+    /// once the renderer plays.
+    pub fn download(&self, dir: &std::path::Path) {
+        crate::cache::start(&self.choice.video, dir, &self.local_video);
+        if let Some(a) = &self.choice.audio {
+            crate::cache::start(a, dir, &self.local_audio);
         }
     }
 
@@ -107,7 +117,7 @@ impl Item {
     }
 }
 
-fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, start: Duration) {
+fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, kind: &str, start: Duration) {
     let seek = |args: &mut Vec<String>| {
         if !start.is_zero() {
             args.extend(["-ss".into(), format!("{:.3}", start.as_secs_f64())]);
@@ -120,9 +130,9 @@ fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, start: Duration
     }
     if let Some(c) = local.hls() {
         c.hint(start.as_secs_f64());
-        if let Ok(p) = c.playlist_file() {
-            // the downloaded segments from the disk, the rest from the server
-            for a in ["-protocol_whitelist", "file,http,https,tcp,tls,crypto", "-http_persistent", "0"] {
+        if let Ok(p) = c.playlist_file(&crate::server::hls_base(kind)) {
+            // the segments through castrelay's server (see hls)
+            for a in ["-protocol_whitelist", "file,http,tcp", "-http_persistent", "0"] {
                 args.push(a.into());
             }
             seek(args);
@@ -165,9 +175,9 @@ fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, start: Duration
 pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     let c = &item.choice;
     let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error"].iter().map(|s| s.to_string()).collect();
-    input_args(&mut args, &c.video, &item.local_video, start);
+    input_args(&mut args, &c.video, &item.local_video, "v", start);
     if let Some(a) = &c.audio {
-        input_args(&mut args, a, &item.local_audio, start);
+        input_args(&mut args, a, &item.local_audio, "a", start);
     }
     let audio_map = if c.audio.is_some() { "1:a:0" } else { "0:a:0?" };
     // more than 30 frames a second at 1080p is level 4.2

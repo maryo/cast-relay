@@ -123,10 +123,31 @@ fn download(agent: &ureq::Agent, s: &Stream, path: &Path) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Downloads `s` into `dir` in the background: an HLS stream segment by
-/// segment (see hls), another into a file whose path is set when it is
-/// complete.
-pub fn start(s: &Stream, dir: &Path, _ffmpeg: &str, local: &Local) {
+/// Prepares the local copy of `s` in `dir`: an HLS stream's segment cache
+/// now (its segments are served through castrelay from the start, see
+/// hls), downloading once activated.
+pub fn prepare(s: &Stream, dir: &Path, local: &Local) {
+    if !s.is_hls() {
+        return;
+    }
+    let r = fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| crate::hls::start(s, dir));
+    match r {
+        Ok(c) => *local.hls.lock().unwrap() = Some(c),
+        Err(e) => eprintln!("{}: {e:#}; it plays from its server", s.format_id),
+    }
+}
+
+/// Starts the background download of `s` into `dir`: an HLS stream's
+/// prepared segment cache, another stream into a file whose path is set
+/// when it is complete.
+pub fn start(s: &Stream, dir: &Path, local: &Local) {
+    if let Some(c) = local.hls() {
+        c.activate();
+        return;
+    }
+    if s.is_hls() {
+        return; // its playlist couldn't be read: it plays from its server
+    }
     let l = local.clone();
     let s = s.clone();
     let path = dir.join(format!("{}.stream", sanitize(&s.format_id)));
@@ -134,13 +155,6 @@ pub fn start(s: &Stream, dir: &Path, _ffmpeg: &str, local: &Local) {
     thread::spawn(move || {
         if let Err(e) = fs::create_dir_all(&dir) {
             eprintln!("downloading {}: {e}", s.format_id);
-            return;
-        }
-        if s.is_hls() {
-            match crate::hls::start(&s, &dir) {
-                Ok(c) => *l.hls.lock().unwrap() = Some(c),
-                Err(e) => eprintln!("downloading {}: {e:#}; it plays from its server", s.format_id),
-            }
             return;
         }
         let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();

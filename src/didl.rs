@@ -25,27 +25,34 @@ pub fn video_item(
     if let Some(n) = size {
         attrs += &format!(r#" size="{n}""#);
     }
+    // as go2tv gives them, which Samsung TVs show: sec:CaptionInfo and
+    // sec:CaptionInfoEx first in the item, and a res of the file
+    let caption = caption.map(escape);
+    let caption_info = caption
+        .as_ref()
+        .map(|c| format!(r#"<sec:CaptionInfo sec:type="srt">{c}</sec:CaptionInfo><sec:CaptionInfoEx sec:type="srt">{c}</sec:CaptionInfoEx>"#))
+        .unwrap_or_default();
+    let caption_res = caption
+        .as_ref()
+        .map(|c| format!(r#"<res protocolInfo="http-get:*:text/srt:*">{c}</res>"#))
+        .unwrap_or_default();
     format!(
         concat!(
             r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" "#,
-            r#"xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" "#,
-            r#"xmlns:sec="http://www.sec.co.kr/">"#,
-            r#"<item id="castrelay" parentID="-1" restricted="1">"#,
+            r#"xmlns:sec="http://www.sec.co.kr/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" "#,
+            r#"xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">"#,
+            r#"<item id="1" parentID="0" restricted="1">{}"#,
             r#"<dc:title>{}</dc:title><upnp:class>object.item.videoItem</upnp:class>"#,
             r#"<res protocolInfo="http-get:*:{}:{}"{}>{}</res>{}"#,
             r#"</item></DIDL-Lite>"#
         ),
+        caption_info,
         escape(title),
         escape(mime),
         escape(dlna),
         attrs,
         escape(uri),
-        caption
-            .map(|c| format!(
-                r#"<res protocolInfo="http-get:*:text/srt:*">{c}</res><sec:CaptionInfoEx sec:type="srt">{c}</sec:CaptionInfoEx>"#,
-                c = escape(c)
-            ))
-            .unwrap_or_default()
+        caption_res
     )
 }
 
@@ -69,7 +76,8 @@ mod tests {
     #[test]
     fn item() {
         let m = video_item("Tom & Jerry", "http://x/v?a=1&b=2", "video/mpeg", "DLNA.ORG_OP=01", Some(3723.5), Some(42), Some("http://x/s.srt"));
-        assert!(m.contains(r#"<sec:CaptionInfoEx sec:type="srt">http://x/s.srt</sec:CaptionInfoEx>"#));
+        assert!(m.contains(r#"<item id="1" parentID="0" restricted="1"><sec:CaptionInfo sec:type="srt">http://x/s.srt</sec:CaptionInfo><sec:CaptionInfoEx sec:type="srt">http://x/s.srt</sec:CaptionInfoEx><dc:title>"#));
+        assert!(m.contains(r#"<res protocolInfo="http-get:*:text/srt:*">http://x/s.srt</res></item>"#));
         assert!(m.contains(r#" duration="1:02:03.500" size="42">"#));
         assert!(m.contains("<dc:title>Tom &amp; Jerry</dc:title>"));
         assert!(m.contains(r#"protocolInfo="http-get:*:video/mpeg:DLNA.ORG_OP=01""#));

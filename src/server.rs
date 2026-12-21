@@ -169,6 +169,9 @@ fn serve(req: tiny_http::Request, item: Option<Item>, ffmpeg: &str) {
         header("contentFeatures.dlna.org", stream::CONTENT_FEATURES),
     ];
     // a Samsung renderer asks for the subtitles' URL (as dms answers it)
+    if wants_captions {
+        eprintln!("{} asks for subtitles: {}", req.remote_addr().map(|a| a.to_string()).unwrap_or_default(), if item.subtitle_file() { "given" } else { "none" });
+    }
     if wants_captions && item.subtitle_file() {
         let n = item_count(&req);
         headers.push(header("CaptionInfo.sec", &subtitle_url(&host, n)));

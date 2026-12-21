@@ -532,6 +532,7 @@ impl Ctx {
             }
         }
         let caption = caption_url(&stream_url, &self.server);
+        eprintln!("subtitles for the renderer: {}", caption.as_deref().unwrap_or("none"));
         let meta = crate::didl::video_item(&title, &stream_url, stream::MIME, stream::CONTENT_FEATURES, Some(duration), Some(size), caption.as_deref());
         self.renderer.set_uri(&self.agent, &stream_url, &meta).context("SetAVTransportURI")?;
         self.send(vec![("onSubtitlesTrackChanged", self.subtitle_fields())]);

@@ -1,6 +1,7 @@
 //! castrelay: plays casts on a DLNA TV.
 
 mod cache;
+mod config;
 mod dial;
 mod didl;
 mod hls;
@@ -24,8 +25,52 @@ use renderer::Renderer;
 #[derive(Parser)]
 #[command(version, about = "Plays casts on a DLNA TV")]
 struct Cli {
+    /// The config file: else config.json beside castrelay.exe when there is
+    /// one, else %APPDATA%\\castrelay\\config.json.
+    #[arg(long, global = true)]
+    config: Option<std::path::PathBuf>,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(clap::Args, Clone)]
+struct Settings {
+    /// The renderer: its IP address, UDN, a part of its name, or its
+    /// description's URL (config: renderer).
+    #[arg(short, long)]
+    renderer: Option<String>,
+    /// The height of the video on the renderer: a higher source is scaled
+    /// down to it (config: max_height, 1080).
+    #[arg(long)]
+    max_height: Option<u32>,
+    /// The highest source to take: above max-height YouTube's VP9 and AV1,
+    /// scaled down, have more detail than its H.264 (config:
+    /// source_height, 1440).
+    #[arg(long)]
+    source_height: Option<u32>,
+    /// Audio tracks to add in these languages after the original, when the
+    /// video has them, "cs,en" (config: audio_languages).
+    #[arg(long, value_delimiter = ',')]
+    audio_languages: Option<Vec<String>>,
+    /// The HTTP port (config: port, 18100).
+    #[arg(long)]
+    port: Option<u16>,
+    /// ffmpeg to run (config: ffmpeg).
+    #[arg(long)]
+    ffmpeg: Option<String>,
+}
+
+impl Settings {
+    /// The config with these options over it.
+    fn over(self, mut c: config::Config) -> config::Config {
+        if let Some(v) = self.renderer { c.renderer = v; }
+        if let Some(v) = self.max_height { c.max_height = v; }
+        if let Some(v) = self.source_height { c.source_height = v; }
+        if let Some(v) = self.audio_languages { c.audio_languages = v; }
+        if let Some(v) = self.port { c.port = v; }
+        if let Some(v) = self.ffmpeg { c.ffmpeg = v; }
+        c
+    }
 }
 
 #[derive(Subcommand)]
@@ -45,57 +90,22 @@ enum Command {
         mime: Option<String>,
         url: String,
     },
-    /// Play a video from YouTube or another site yt-dlp knows on a renderer,
-    /// as H.264 at up to --max-height; serves it until the renderer stops.
+    /// Play a video from YouTube or another site yt-dlp knows on a renderer;
+    /// serves it until the renderer stops.
     Cast {
-        #[arg(short, long)]
-        renderer: String,
-        /// The height of the video on the renderer: a higher source is scaled
-        /// down to it.
-        #[arg(long, default_value_t = 1080)]
-        max_height: u32,
-        /// The highest source to take: above max-height YouTube's VP9 and
-        /// AV1, scaled down, have more detail than its H.264.
-        #[arg(long, default_value_t = 1440)]
-        source_height: u32,
-        /// Audio tracks to add in these languages after the original, when
-        /// the video has them ("cs,en").
-        #[arg(long, value_delimiter = ',')]
-        audio_languages: Vec<String>,
-        /// The port to serve the stream on (0: any).
-        #[arg(long, default_value_t = 0)]
-        port: u16,
-        /// ffmpeg to run.
-        #[arg(long, default_value = "ffmpeg")]
-        ffmpeg: String,
+        #[command(flatten)]
+        settings: Settings,
         /// The video's URL, or a YouTube video ID.
         video: String,
     },
     /// Be a YouTube screen phones cast to, playing on the renderer.
     Receive {
-        #[arg(short, long)]
-        renderer: String,
+        #[command(flatten)]
+        settings: Settings,
         /// The name phones show; the renderer's with the quality after it
-        /// when not given ("[TV]Samsung LED55 (Full HD)").
+        /// when neither this nor the config's name is given.
         #[arg(short, long)]
         name: Option<String>,
-        /// The height of the video on the renderer: a higher source is scaled
-        /// down to it.
-        #[arg(long, default_value_t = 1080)]
-        max_height: u32,
-        /// The highest source to take: above max-height YouTube's VP9 and
-        /// AV1, scaled down, have more detail than its H.264.
-        #[arg(long, default_value_t = 1440)]
-        source_height: u32,
-        /// Audio tracks to add in these languages after the original, when
-        /// the video has them ("cs,en").
-        #[arg(long, value_delimiter = ',')]
-        audio_languages: Vec<String>,
-        /// The HTTP port (DIAL and the stream).
-        #[arg(long, default_value_t = 18100)]
-        port: u16,
-        #[arg(long, default_value = "ffmpeg")]
-        ffmpeg: String,
         /// A video to play at the start (URL or YouTube ID).
         #[arg(long)]
         play: Option<String>,
@@ -105,18 +115,8 @@ enum Command {
     },
     /// Serve a video's stream without playing it anywhere (for testing).
     Serve {
-        #[arg(long, default_value_t = 1080)]
-        max_height: u32,
-        #[arg(long, default_value_t = 1440)]
-        source_height: u32,
-        /// Audio tracks to add in these languages after the original, when
-        /// the video has them ("cs,en").
-        #[arg(long, value_delimiter = ',')]
-        audio_languages: Vec<String>,
-        #[arg(long, default_value_t = 0)]
-        port: u16,
-        #[arg(long, default_value = "ffmpeg")]
-        ffmpeg: String,
+        #[command(flatten)]
+        settings: Settings,
         video: String,
     },
     /// Pause a renderer.
@@ -215,6 +215,27 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, source_height: u32, l
     Ok(())
 }
 
+/// The config file: --config, else config.json beside castrelay.exe when
+/// there is one (a portable install), else the default.
+fn config_path(given: &Option<std::path::PathBuf>) -> std::path::PathBuf {
+    if let Some(p) = given {
+        return p.clone();
+    }
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("config.json")));
+    beside.filter(|p| p.exists()).unwrap_or_else(config::Config::default_path)
+}
+
+fn load_config(given: &Option<std::path::PathBuf>) -> anyhow::Result<config::Config> {
+    config::Config::load(&config_path(given))
+}
+
+fn renderer_of(c: &config::Config) -> anyhow::Result<String> {
+    if c.renderer.is_empty() {
+        anyhow::bail!("no renderer: give --renderer, or renderer in the config ({})", config::Config::default_path().display());
+    }
+    Ok(c.renderer.clone())
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
@@ -235,24 +256,39 @@ fn main() -> anyhow::Result<()> {
             r.play(&agent).context("Play")?;
             println!("playing on {r}");
         }
-        Command::Cast { renderer, max_height, source_height, audio_languages, port, ffmpeg, video } => {
-            cast(&agent, &renderer, max_height, source_height, &audio_languages, port, ffmpeg, &video)?
+        Command::Cast { settings, video } => {
+            let c = settings.over(load_config(&cli.config)?);
+            cast(&agent, &renderer_of(&c)?, c.max_height, c.source_height, &c.audio_languages, 0, c.ffmpeg.clone(), &video)?
         }
-        Command::Receive { renderer, name, max_height, source_height, audio_languages, port, ffmpeg, play, at } => {
-            let r = renderer::find(&agent, &renderer)?;
+        Command::Receive { settings, name, play, at } => {
+            let c = settings.over(load_config(&cli.config)?);
+            let r = renderer::find(&agent, &renderer_of(&c)?)?;
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
-            let name = name.unwrap_or_else(|| receiver::default_name(&r.friendly_name, max_height));
-            receiver::run(r, receiver::Options { name, port, ffmpeg, max_height, source_height, audio_languages, play: play.map(|p| (p, at)) })?
+            let name = name
+                .or_else(|| (!c.name.is_empty()).then(|| c.name.clone()))
+                .unwrap_or_else(|| receiver::default_name(&r.friendly_name, c.max_height));
+            let opts = receiver::Options {
+                name,
+                port: c.port,
+                ffmpeg: c.ffmpeg,
+                max_height: c.max_height,
+                source_height: c.source_height,
+                audio_languages: c.audio_languages,
+                play: play.map(|p| (p, at)),
+                state: config::state_path(&config_path(&cli.config)),
+            };
+            receiver::run(r, opts)?
         }
-        Command::Serve { max_height, source_height, audio_languages, port, ffmpeg, video } => {
-            let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, source_height.max(max_height), &audio_languages)?;
-            let item = stream::Item::new(choice, max_height);
+        Command::Serve { settings, video } => {
+            let c = settings.over(load_config(&cli.config)?);
+            let choice = ytdlp::choose(&ytdlp::info(&ytdlp::video_url(&video))?, c.source_height.max(c.max_height), &c.audio_languages)?;
+            let item = stream::Item::new(choice, c.max_height);
             let root = cache::root();
             cache::clean(&root);
             let dir = root.join(std::process::id().to_string());
             item.prepare(&dir);
             item.download(&dir);
-            let server = server::StreamServer::start(port, ffmpeg, None)?;
+            let server = server::StreamServer::start(c.port, c.ffmpeg, None)?;
             eprintln!("{}: {} bytes at {:.1} Mbit/s on http://127.0.0.1:{}/stream/1.ts", item.choice.title, item.size, item.rate as f64 / 1e6, server.port);
             server.set(item);
             loop {

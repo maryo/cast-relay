@@ -33,6 +33,8 @@ pub struct Options {
     pub audio_languages: Vec<String>,
     /// A video to play at the start, and from when (seconds).
     pub play: Option<(String, f64)>,
+    /// state.json (see config::state_path).
+    pub state: PathBuf,
 }
 
 /// The name phones show by default: the renderer's, with the highest
@@ -58,18 +60,9 @@ mod status {
     pub const STOPPED: i32 = 4;
 }
 
-/// What castrelay keeps across runs (so that phones stay paired):
-/// %APPDATA%\castrelay\state.json (~/.config/castrelay on Linux).
-fn state_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("castrelay").join("state.json")
-}
-
-fn load_or_create_identity(agent: &ureq::Agent) -> anyhow::Result<(Identity, String)> {
-    let path = state_path();
+/// What castrelay keeps across runs, so that phones stay paired (state.json
+/// beside the config).
+fn load_or_create_identity(agent: &ureq::Agent, path: &std::path::Path) -> anyhow::Result<(Identity, String)> {
     if let Ok(text) = std::fs::read_to_string(&path) {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
             let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -82,9 +75,11 @@ fn load_or_create_identity(agent: &ureq::Agent) -> anyhow::Result<(Identity, Str
     let (screen_id, screen_secret) = lounge::generate_screen_id(agent)?;
     let identity = Identity { screen_id, screen_secret, device_id: lounge::random_uuid() };
     let uuid = lounge::random_uuid();
-    std::fs::create_dir_all(path.parent().unwrap())?;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
     std::fs::write(
-        &path,
+        path,
         serde_json::to_string_pretty(&json!({
             "screenId": identity.screen_id, "screenIdSecret": identity.screen_secret,
             "deviceId": identity.device_id, "dialUuid": uuid
@@ -560,7 +555,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
         IpAddr::V6(_) => anyhow::bail!("the renderer is reached over IPv6; only IPv4 is supported"),
     };
     let lounge_agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
-    let (identity, uuid) = load_or_create_identity(&lounge_agent)?;
+    let (identity, uuid) = load_or_create_identity(&lounge_agent, &opts.state)?;
     let (launch_tx, launch_rx): (Sender<String>, Receiver<String>) = mpsc::channel();
     let dial = Arc::new(Dial { uuid: uuid.clone(), name: opts.name.clone(), launches: launch_tx });
     cache::clean(&cache::root());

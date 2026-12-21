@@ -27,6 +27,16 @@ pub fn mux_rate(source_kbps: f64) -> u64 {
     (mbps.clamp(6.0, 40.0) * 1e6) as u64
 }
 
+/// The rate of a Matroska stream, bit/s: less room than MPEG-TS's
+/// (twice the source, not 3.5 times), as its slots are padded with Voids
+/// and a renderer fills its buffer sooner with less padding; within 4 and
+/// 40 Mbit/s. The video gets half of it (see ffmpeg_args), so that a
+/// cluster's peaks fit its slot.
+pub fn matroska_rate(source_kbps: f64) -> u64 {
+    let mbps = source_kbps * 2.0 * 4.0 / 3.0 / 1000.0;
+    (mbps.clamp(4.0, 40.0) * 1e6) as u64
+}
+
 /// The size of a stream: whole packets of the rate times the duration.
 pub fn size(rate: u64, duration: f64) -> u64 {
     let n = (duration * rate as f64 / 8.0) as u64;
@@ -134,6 +144,9 @@ impl Item {
                 }
             }
             *m.files.lock().unwrap() = files;
+            let src = self.choice.video.height.max(1) as f64;
+            let scale = (self.height as f64 / src).min(1.0).powi(2);
+            self.rate = matroska_rate(self.choice.kbps() * scale);
             match crate::mkv::probe(ffmpeg, &ffmpeg_args(self, Duration::ZERO)) {
                 Ok((ebml, tracks)) => {
                     let layout = crate::mkv::Layout::new(&ebml, &tracks, self.choice.duration, self.rate / 8);

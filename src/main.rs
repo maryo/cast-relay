@@ -25,8 +25,8 @@ use renderer::Renderer;
 #[derive(Parser)]
 #[command(version, about = "Plays casts on a DLNA TV")]
 struct Cli {
-    /// The config file: else config.json beside castrelay.exe when there is
-    /// one, else %APPDATA%\\castrelay\\config.json.
+    /// config.json to use instead of the default one
+    /// (%APPDATA%\\castrelay\\config.json).
     #[arg(long, global = true)]
     config: Option<std::path::PathBuf>,
     #[command(subcommand)]
@@ -215,14 +215,9 @@ fn cast(agent: &ureq::Agent, which: &str, max_height: u32, source_height: u32, l
     Ok(())
 }
 
-/// The config file: --config, else config.json beside castrelay.exe when
-/// there is one (a portable install), else the default.
+/// The config file: --config, else the default one (as Episodist).
 fn config_path(given: &Option<std::path::PathBuf>) -> std::path::PathBuf {
-    if let Some(p) = given {
-        return p.clone();
-    }
-    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("config.json")));
-    beside.filter(|p| p.exists()).unwrap_or_else(config::Config::default_path)
+    given.clone().unwrap_or_else(config::Config::default_path)
 }
 
 fn load_config(given: &Option<std::path::PathBuf>) -> anyhow::Result<config::Config> {

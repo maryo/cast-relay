@@ -26,6 +26,7 @@ const TIMECODE: u32 = 0xE7;
 const SIMPLE_BLOCK: u32 = 0xA3;
 const BLOCK_GROUP: u32 = 0xA0;
 const BLOCK: u32 = 0xA1;
+#[cfg(test)]
 const VOID: u32 = 0xEC;
 
 fn id_bytes(id: u32) -> Vec<u8> {

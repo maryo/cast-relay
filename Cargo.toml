@@ -7,7 +7,6 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1"
-deunicode = "1"
 clap = { version = "4", features = ["derive"] }
 quick-xml = "0.37"
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +18,8 @@ ureq = "2"
 [target.'cfg(windows)'.dependencies]
 # the window: WinUI 3 (the Windows App Runtime installed), as Episodist's
 windows-reactor = "0.101"
+# the language search typed without diacritics
+deunicode = "1"
 # unpacking the ffmpeg downloaded (as Episodist's)
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # the system's dialog to pick a file (ffmpeg.exe)

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 const EXE: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
 
+#[cfg_attr(not(windows), allow(dead_code))]
 /// Where a downloaded ffmpeg goes: in FFmpeg beside this program (its
 /// DLLs with it; the project's name as it writes it).
 pub fn beside() -> Option<PathBuf> {

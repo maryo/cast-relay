@@ -12,7 +12,7 @@ use tiny_http::{Header, Method, Response, Server};
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use crate::dial::Dial;
-use crate::stream::{self, Item, RangeReader};
+use crate::stream::{self, Item};
 
 /// The server: the item it serves at /stream/<n>.ts (n counts the items,
 /// so that a renderer sees a new URL for each), and the DIAL screen at

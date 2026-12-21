@@ -12,7 +12,8 @@ const DEBUG: u8 = 2;
 
 static LEVEL: AtomicU8 = AtomicU8::new(INFO);
 
-/// The levels config.json takes.
+/// The levels config.json takes (the window picks them).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const LEVELS: [&str; 3] = ["error", "info", "debug"];
 
 pub fn set_level(level: &str) {

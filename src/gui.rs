@@ -1120,9 +1120,9 @@ impl MainWindow {
             Some(State::Stopped) => vec![button(tr("Spustit", "Start"), "start", true), button(tr("Odinstalovat", "Uninstall"), "uninstall", false)],
             _ => Vec::new(),
         };
-        // a light blue strip, as Episodist's: the icon, the text (wrapped,
-        // never under the buttons), the buttons in it on the right; the
-        // firewall's line under it (as dms's window has them)
+        // the service's strip: the icon, the text (wrapped, never under the
+        // buttons), the buttons on the right; the firewall's strip under it
+        // (as dms's window has them)
         let mut rows: Vec<View> = vec![
             Border::new().vertical_alignment(VerticalAlignment::Center).content(icon).into(),
             TextBlock::new().grid_column(1).text(text).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center).into(),
@@ -1136,9 +1136,8 @@ impl MainWindow {
                 .into(),
         ];
         // two strips: the service's (a neutral card: stopped is no fault) and
-        // the firewall's (blue when it lets Cast Relay in, red when not)
-        let two = true;
-        let restart_row = if two { 1 } else { 2 };
+        // the firewall's (white when it lets Cast Relay in, red when not)
+        let restart_row = 1;
         let mut service_rows = vec![GridLength::Auto];
         // settings saved, the service not restarted yet: offered (as dms's window)
         if self.restart_pending && self.state == Some(State::Running) {
@@ -1177,7 +1176,6 @@ impl MainWindow {
                 .row_spacing(6.0)
                 .children(cells)
         };
-        let blue = Color::argb(0x26, 0x00, 0x78, 0xD4);
         let red = Color::argb(0x2E, 0xC4, 0x2B, 0x1C);
         // a 1 px border on each (the red one's too), the room inside a
         // pixel less: the buttons end where the settings' do
@@ -1193,7 +1191,7 @@ impl MainWindow {
                 None => b.background(ThemeBrush::CardBackground).border_brush(ThemeBrush::CardStroke),
             }
         };
-        let view: View = if two {
+        let view: View = {
             let firewall_ok = match &self.firewall {
                 None => true,
                 Some(Err(_)) => false,
@@ -1213,10 +1211,6 @@ impl MainWindow {
                     },
                 ))
                 .into()
-        } else {
-            rows.extend(self.firewall_line(context, 1));
-            service_rows.insert(1, GridLength::Auto);
-            strip(grid(rows, service_rows), Some(blue)).into()
         };
         Border::new()
             .content(view)

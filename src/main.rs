@@ -10,6 +10,7 @@ mod gui;
 mod didl;
 mod hls;
 mod lounge;
+#[cfg(windows)]
 mod languages;
 mod mkv;
 mod netid;

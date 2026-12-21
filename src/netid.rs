@@ -165,6 +165,7 @@ pub fn named() -> Vec<(String, String)> {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 pub fn named() -> Vec<(String, String)> {
     current().into_iter().filter_map(|n| Some((n.router?, n.interface))).collect()
 }

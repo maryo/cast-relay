@@ -95,7 +95,6 @@ pub fn default_name(renderer: &str) -> String {
 
 /// YouTube's player states, as the phones expect them.
 mod status {
-    pub const IDLE: i32 = -1;
     pub const PLAYING: i32 = 1;
     pub const PAUSED: i32 = 2;
     pub const LOADING: i32 = 3;

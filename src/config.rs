@@ -57,7 +57,8 @@ pub struct Config {
     pub burn_in_text_size: f64,
     /// The HTTP port (DIAL and the streams).
     pub port: u16,
-    /// ffmpeg to run.
+    /// ffmpeg to run: empty (the default), the one in FFmpeg beside Cast
+    /// Relay, else the PATH's; "ffmpeg" the PATH's; else the file given.
     pub ffmpeg: String,
     /// What the log has: "error", "info" (what happens) or "debug" (what
     /// goes on all the time too).
@@ -122,7 +123,7 @@ impl Default for Config {
             burn_in_subtitles: false,
             burn_in_text_size: 0.0,
             port: 18100,
-            ffmpeg: "ffmpeg".into(),
+            ffmpeg: String::new(),
             log_level: "info".into(),
             allowed_ips: Vec::new(),
             allowed_networks: None,

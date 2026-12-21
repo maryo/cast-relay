@@ -182,10 +182,6 @@ enum FfmpegCheck {
     Missing(String),
 }
 
-/// Whether plain "ffmpeg" runs (it is on the PATH).
-fn ffmpeg_on_path() -> bool {
-    matches!(check_ffmpeg("ffmpeg"), FfmpegCheck::Found(_))
-}
 
 /// Runs ffmpeg -version: its first line and its path.
 fn check_ffmpeg(program: &str) -> FfmpegCheck {
@@ -357,7 +353,7 @@ enum Msg {
     Ffmpeg(String),
     FfmpegBrowse,
     FfmpegCheckNow(u32),
-    FfmpegChecked(u32, FfmpegCheck, bool),
+    FfmpegChecked(u32, FfmpegCheck),
     /// ffmpeg missing: downloaded (its progress shown), or picked.
     FfmpegDownload,
     FfmpegTick,
@@ -414,8 +410,6 @@ struct MainWindow {
     ffmpeg_check: FfmpegCheck,
     ffmpeg_timer: Option<ComponentTimer>,
     ffmpeg_task: Option<ComponentTask>,
-    /// Plain "ffmpeg" runs too (offered when a path is set).
-    ffmpeg_on_path: bool,
     /// ffmpeg being downloaded: bytes done and in all.
     ffmpeg_download: Option<std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>>,
     ffmpeg_download_task: Option<ComponentTask>,
@@ -621,7 +615,6 @@ impl Component for MainWindow {
             ffmpeg_check: FfmpegCheck::Checking,
             ffmpeg_timer: None,
             ffmpeg_task: None,
-            ffmpeg_on_path: false,
             ffmpeg_download: None,
             ffmpeg_download_task: None,
             ffmpeg_tick: None,
@@ -833,8 +826,8 @@ impl Component for MainWindow {
             Msg::BurnIn(v) => self.config.burn_in_subtitles = v,
             Msg::Port(p) => self.port = p,
             Msg::Ffmpeg(f) => {
-                // empty: the default, looked for beside the program, then on the PATH
-                let f = if f.trim().is_empty() { "ffmpeg".to_string() } else { f };
+                // empty: the default, looked for in FFmpeg by Cast Relay, then by the PATH
+                let f = f.trim().to_string();
                 if f != self.config.ffmpeg {
                     self.config.ffmpeg = f;
                     self.ffmpeg_edit += 1;
@@ -886,15 +879,13 @@ impl Component for MainWindow {
             Msg::FfmpegCheckNow(edit) if edit == self.ffmpeg_edit => {
                 let program = self.config.ffmpeg.clone();
                 self.ffmpeg_task = Some(context.spawn_background(move |_| {
-                    let on_path = program.trim() != "ffmpeg" && ffmpeg_on_path();
-                    Msg::FfmpegChecked(edit, check_ffmpeg(&program), on_path)
+                    Msg::FfmpegChecked(edit, check_ffmpeg(&program))
                 }));
             }
             Msg::FfmpegCheckNow(_) => {}
-            Msg::FfmpegChecked(edit, check, on_path) => {
+            Msg::FfmpegChecked(edit, check) => {
                 if edit == self.ffmpeg_edit {
                     self.ffmpeg_check = check;
-                    self.ffmpeg_on_path = on_path;
                 }
             }
             Msg::LogLevel(i) => {
@@ -1817,14 +1808,14 @@ impl MainWindow {
                 .column_spacing(8.0)
                 .children((
                     TextBox::new()
-                        // the default shown empty: its hint says what it does
-                        .text(if self.config.ffmpeg.trim() == "ffmpeg" { "" } else { self.config.ffmpeg.as_str() })
-                        .placeholder_text(tr("Automaticky (složka FFmpeg u Cast Relay, jinak proměnná Path)", "Automatic (the FFmpeg folder by Cast Relay, else the Path variable)"))
+                        // empty, the default: its hint says what it does
+                        .text(self.config.ffmpeg.as_str())
+                        .placeholder_text(tr("Automaticky (složka FFmpeg u Cast Relay nebo dle proměnné PATH)", "Automatic (the FFmpeg folder by Cast Relay or by the PATH variable)"))
                         .on_text_changed(context.callback(|t: Rc<str>| Msg::Ffmpeg(t.to_string())))
                         .tip(wrap(
                             tr(
-                                "Cast Relay převádí video z YouTube programem FFmpeg do formátu, který zařízení přehraje. Bez něj se video nepřehraje. Prázdné: najde se sám (složka FFmpeg u Cast Relay, kam ho uloží tlačítko Stáhnout, jinak proměnná prostředí Path); jinak vyberte ffmpeg.exe tlačítkem Procházet. Stáhnout ho jde z ffmpeg.org.",
-                                "Cast Relay converts the video from YouTube with FFmpeg into a format the device plays. Without it nothing plays. Empty: it is found (the FFmpeg folder by Cast Relay, where Download puts it, else the Path environment variable); else pick ffmpeg.exe by Browse. It can be downloaded from ffmpeg.org.",
+                                "Cast Relay převádí video z YouTube programem FFmpeg do formátu, který zařízení přehraje. Bez něj se video nepřehraje. Prázdné: najde se sám (složka FFmpeg u Cast Relay, kam ho uloží tlačítko Stáhnout, nebo dle proměnné prostředí PATH); jinak vyberte ffmpeg.exe tlačítkem Procházet. Stáhnout ho jde z ffmpeg.org.",
+                                "Cast Relay converts the video from YouTube with FFmpeg into a format the device plays. Without it nothing plays. Empty: it is found (the FFmpeg folder by Cast Relay, where Download puts it, or by the PATH environment variable); else pick ffmpeg.exe by Browse. It can be downloaded from ffmpeg.org.",
                             ),
                             50,
                         )),
@@ -1841,19 +1832,10 @@ impl MainWindow {
                         ThemeBrush::SystemCritical.into(),
                     ),
                 };
-                let mut line: Vec<View> = vec![
+                let line: Vec<View> = vec![
                     FontIcon::new().glyph(glyph).font_size(12.0).foreground(color).vertical_alignment(VerticalAlignment::Center).into(),
                     TextBlock::new().text(text).font_size(12.0).opacity(0.8).text_trimming(TextTrimming::CharacterEllipsis).vertical_alignment(VerticalAlignment::Center).into(),
                 ];
-                // a path set, ffmpeg on the PATH too: plain "ffmpeg" offered
-                if self.ffmpeg_on_path {
-                    line.push(
-                        HyperlinkButton::new()
-                            .content(TextBlock::new().text(tr("Použít FFmpeg z proměnné Path", "Use FFmpeg from the Path variable")).font_size(12.0))
-                            .on_click(context.callback(|()| Msg::Ffmpeg("ffmpeg".into())))
-                            .into(),
-                    );
-                }
                 StackPanel::new()
                     .grid_row(2)
                     .grid_column(1)

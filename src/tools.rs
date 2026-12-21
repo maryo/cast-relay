@@ -1,6 +1,7 @@
 //! The programs Cast Relay runs: ffmpeg (and yt-dlp, see ytdlp::program).
-//! ffmpeg as set (config: ffmpeg); "ffmpeg", the default: the one beside
-//! this program first (downloaded there by the window), else the PATH's.
+//! ffmpeg as set (config: ffmpeg): empty, the default, the one in FFmpeg
+//! beside this program (downloaded there by the window), else the PATH's;
+//! "ffmpeg" the PATH's alone; else the file given.
 //! (Windows has no ffmpeg of its own; package managers put it on the
 //! user's PATH, which a service doesn't see.)
 
@@ -23,7 +24,7 @@ fn found_beside() -> Option<PathBuf> {
 /// The ffmpeg to run for the one set.
 pub fn ffmpeg(set: &str) -> PathBuf {
     let set = set.trim();
-    if set.is_empty() || set == "ffmpeg" || set == EXE {
+    if set.is_empty() {
         if let Some(b) = found_beside() {
             return b;
         }
@@ -96,8 +97,10 @@ mod tests {
     #[test]
     fn set_ones_kept() {
         assert_eq!(super::ffmpeg(r"D:\x\ffmpeg.exe"), std::path::PathBuf::from(r"D:\x\ffmpeg.exe"));
+        // "ffmpeg": the PATH's alone
+        assert_eq!(super::ffmpeg("ffmpeg"), std::path::PathBuf::from("ffmpeg"));
         // the default: beside this program when there, else the PATH's
-        let d = super::ffmpeg("ffmpeg");
+        let d = super::ffmpeg("");
         assert!(d == std::path::PathBuf::from("ffmpeg") || d.is_file());
     }
 }

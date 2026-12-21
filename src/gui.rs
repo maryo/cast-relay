@@ -417,6 +417,8 @@ struct MainWindow {
     /// The hook on closing set (once the window is up); asking whether to
     /// save; closing once saved.
     watching_close: bool,
+    /// Settings saved while the service runs: it takes them when restarted.
+    restart_pending: bool,
     asking_close: bool,
     close_after_save: bool,
 }
@@ -611,6 +613,7 @@ impl Component for MainWindow {
             networks: None,
             networks_task: None,
             watching_close: false,
+            restart_pending: false,
             asking_close: false,
             close_after_save: false,
         };
@@ -662,6 +665,10 @@ impl Component for MainWindow {
             }
             Msg::ServiceDone(result) => {
                 let action = self.busy.take();
+                // restarted (or stopped and started): it has the settings saved
+                if result.is_ok() && matches!(action, Some("restart" | "stop" | "start" | "install" | "uninstall")) {
+                    self.restart_pending = false;
+                }
                 if let Err(e) = result {
                     if e != "cancelled" {
                         self.error = Some(e);
@@ -837,20 +844,21 @@ impl Component for MainWindow {
             Msg::Save => {
                 let Some(c) = self.edited() else { return };
                 let path = self.path.clone();
-                // the running service takes them when restarted
-                let restart = self.state == Some(State::Running) && path == service::config_path();
-                self.busy = Some(if restart { "restart" } else { "save" });
+                // saved only: the running service takes them when restarted,
+                // which the strip then offers (as dms's window), not to stop
+                // what plays
+                self.busy = Some("save");
                 self.error = None;
-                self.service_task = Some(context.spawn_background(move |_| {
-                    let r = c.save(&path).and_then(|()| if restart { service::run("restart", None, service::Elevated::default()) } else { Ok(()) });
-                    Msg::Saved(r.map_err(|e| format!("{e:#}")))
-                }));
+                self.service_task = Some(context.spawn_background(move |_| Msg::Saved(c.save(&path).map_err(|e| format!("{e:#}")))));
             }
             Msg::Saved(r) => {
                 self.busy = None;
                 match r {
                     Ok(()) => {
                         let path = self.path.clone();
+                        if self.state == Some(State::Running) && path == service::config_path() {
+                            self.restart_pending = true;
+                        }
                         self.load(path);
                         if self.close_after_save {
                             MAY_CLOSE.store(true, Ordering::Relaxed);
@@ -1034,6 +1042,36 @@ impl MainWindow {
                 .into(),
         ];
         rows.extend(self.firewall_line(context));
+        // settings saved, the service not restarted yet: offered (as dms's window)
+        let mut strip_rows = vec![GridLength::Auto, GridLength::Auto];
+        if self.restart_pending && self.state == Some(State::Running) {
+            strip_rows.push(GridLength::Auto);
+            rows.push(FontIcon::new().grid_row(2).glyph("\u{E72C}").font_size(16.0).foreground(ThemeBrush::AccentText).vertical_alignment(VerticalAlignment::Center).into());
+            rows.push(
+                TextBlock::new()
+                    .grid_row(2)
+                    .grid_column(1)
+                    .text(tr(
+                        "Uložené nastavení se projeví po restartu služby (přehrávání se přeruší).",
+                        "The settings saved take effect when the service restarts (playing stops).",
+                    ))
+                    .text_wrapping(TextWrapping::Wrap)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+            );
+            rows.push(
+                Button::new()
+                    .grid_row(2)
+                    .grid_column(2)
+                    .min_width(RIGHT_BUTTON)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .style(ButtonStyle::Accent)
+                    .content(tr("Restartovat", "Restart"))
+                    .is_enabled(self.busy.is_none())
+                    .on_click(context.callback(|()| Msg::Service("restart")))
+                    .into(),
+            );
+        }
         Border::new()
             .background(Color::argb(0x26, 0x00, 0x78, 0xD4))
             .corner_radius(6.0)
@@ -1042,7 +1080,7 @@ impl MainWindow {
             .content(
                 Grid::new()
                     .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-                    .rows([GridLength::Auto, GridLength::Auto])
+                    .rows(strip_rows)
                     .column_spacing(10.0)
                     .row_spacing(6.0)
                     .children(rows),
@@ -1273,6 +1311,8 @@ impl MainWindow {
                 // as high as the box to add one: every line alike
                 let chip: View = Border::new()
                     .height(32.0)
+                    // the move cursor: it can be dragged
+                    .pointer_cursor(InputSystemCursorShape::SizeAll)
                     .background(ThemeBrush::CardBackground)
                     .border_brush(if dragged { ThemeBrush::Accent } else { ThemeBrush::CardStroke })
                     .border_thickness(Thickness::uniform(if dragged { 2.0 } else { 1.0 }))
@@ -1454,8 +1494,8 @@ impl MainWindow {
                 .selected_index(max_sel)
                 .on_selection_changed(context.callback(Msg::MaxHeight))
                 .tip(wrap(tr(
-                    "Rozlišení obrazovky zařízení. Video se do něj zmenší se zachovaným poměrem stran: široký film podle šířky, svislé video podle výšky. Menší video se nezvětšuje.",
-                    "The device screen's resolution. The video is scaled down to fit it, its aspect kept: a wide film by its width, an upright video by its height. A smaller video isn't enlarged.",
+                    "Rozlišení obrazovky zařízení: nejvýš to, co zařízení umí přehrát. Větší video se do něj zmenší se zachovaným poměrem stran (široký film podle šířky, svislé video podle výšky); menší se pošle, jak je, nezvětšuje se.",
+                    "The device screen's resolution: at most what the device plays. A larger video is scaled down to fit it, its aspect kept (a wide film by its width, an upright video by its height); a smaller one is sent as it is, not enlarged.",
                 ), 50))
                 .into(),
             heading(tr("Nejvyšší stahovaná kvalita", "Highest quality downloaded"), 3),
@@ -1537,7 +1577,7 @@ impl MainWindow {
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .items_source(vec![
-                    tr("Matroska (doporučeno)", "Matroska (recommended)").to_string(),
+                    "Matroska".to_string(),
                     "MPEG-TS".to_string(),
                 ])
                 .selected_index(CONTAINERS.iter().position(|c| *c == self.config.container))
@@ -1700,23 +1740,25 @@ impl MainWindow {
                     .text_trimming(TextTrimming::CharacterEllipsis)
                     .vertical_alignment(VerticalAlignment::Center)
                     .tip(tr("Soubor s nastavením", "The settings file")),
+
+                // as Windows has them: the main one first (OK, Cancel)
                 Button::new()
                     .grid_column(1)
+                    .style(ButtonStyle::Accent)
+                    .content(tr("Uložit", "Save"))
+                    .is_enabled(self.busy.is_none() && self.changed())
+                    .on_click(context.callback(|()| Msg::Save))
+                    .tip(if restart {
+                        tr("Uložit nastavení; služba ho převezme, až ji restartujete.", "Save the settings; the service takes them when you restart it.")
+                    } else {
+                        tr("Uložit nastavení", "Save the settings")
+                    }),
+                Button::new()
+                    .grid_column(2)
                     .content(tr("Vrátit změny", "Revert"))
                     .is_enabled(self.busy.is_none() && self.changed())
                     .on_click(context.callback(|()| Msg::Revert))
                     .tip(tr("Vrátit nastavení na uložené", "Back to the settings saved")),
-                Button::new()
-                    .grid_column(2)
-                    .style(ButtonStyle::Accent)
-                    .content(if restart { tr("Uložit a restartovat službu", "Save and restart the service") } else { tr("Uložit", "Save") })
-                    .is_enabled(self.busy.is_none() && self.changed())
-                    .on_click(context.callback(|()| Msg::Save))
-                    .tip(if restart {
-                        tr("Služba nastavení převezme po restartu; přehrávání se přeruší.", "The service takes the settings when restarted; playing stops.")
-                    } else {
-                        tr("Uložit nastavení", "Save the settings")
-                    }),
             ))
             .into()
     }

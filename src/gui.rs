@@ -1436,7 +1436,7 @@ impl MainWindow {
                     .children(line)
                     .into()
             },
-            heading(tr("Podrobnost logu", "Log detail"), 13),
+            heading(tr("Úroveň logu", "Log level"), 13),
             ComboBox::new()
                 .grid_row(13)
                 .grid_column(1)

@@ -1469,7 +1469,7 @@ impl MainWindow {
                         .on_click(context.callback(|()| Msg::Search)),
                 ))
                 .into(),
-            heading(tr("Zobrazovaný název", "Name shown"), 1),
+            heading(tr("Název v aplikacích", "Name in apps"), 1),
             TextBox::new()
                 .grid_row(1)
                 .grid_column(1)
@@ -1570,9 +1570,9 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Formát", "Format"), 8),
+            heading(tr("Formát", "Format"), 9),
             ComboBox::new()
-                .grid_row(8)
+                .grid_row(9)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1591,7 +1591,7 @@ impl MainWindow {
                 ))
                 .into(),
             CheckBox::new()
-                .grid_row(9)
+                .grid_row(8)
                 .grid_column(1)
                 .is_checked(self.config.burn_in_subtitles)
                 .content(checkbox_text(tr("Vypálit titulky do obrazu", "Burn the subtitles into the picture")))

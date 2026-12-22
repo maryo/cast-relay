@@ -198,7 +198,9 @@ class RelayService : Service() {
         // on one; else no callback, and waiting it stays)
         val chosen = AppSettings.networksChosen(this)
         synchronized(lock) { allowed = !chosen }
-        waiting.value = chosen
+        // said only when it lasts (the Wi-Fi is told in a moment, mostly:
+        // no line flashing under the switch)
+        if (chosen) android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if (!allowed && !ending) waiting.value = true }, 2000)
         cm.registerNetworkCallback(
             android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
     }

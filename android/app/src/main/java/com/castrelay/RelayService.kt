@@ -235,7 +235,7 @@ class RelayService : Service() {
                     // the local network refused (no permission): said what to do
                     if ("Operation not permitted" in line && Build.VERSION.SDK_INT >= 37 &&
                         checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        add(getString(R.string.local_network_needed))
+                        add(getString(R.string.local_network_log))
                     }
                 }
                 add("stopped (${p.waitFor()})")

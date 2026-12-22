@@ -59,9 +59,10 @@
     <string name="no_network">Žádná síť: Cast Relay se nikde nenabídne.</string>
     <string name="waiting_for_network">Čeká na povolenou síť</string>
     <string name="open_wifi">bez hesla</string>
-    <string name="local_network_needed">Cast Relay nevidí místní síť (televizi, aplikaci YouTube): povolte mu „Zařízení v okolí“.</string>
-    <string name="notifications_needed">Oznámení jsou vypnutá: Android jimi ukazuje, že Cast Relay běží na pozadí.</string>
+    <string name="local_network_needed">Cast Relay nevidí místní síť.</string>
+    <string name="notifications_needed">Oznámení jsou vypnutá.</string>
     <string name="why_location_title">Proč poloha</string>
-    <string name="why_location">Aby Cast Relay sdílel jen na vybraných Wi-Fi, musí vědět, ke které Wi-Fi je telefon připojený: její název. Android název Wi-Fi počítá za vaši polohu (místa Wi-Fi sítí jsou známá, takže z něj jde poznat, kde jste), a proto ho dá jen s oprávněním k poloze. A protože Cast Relay běží na pozadí, v dalším kroku zvolte „Povolit vždy“.\n\nCast Relay z toho čte jen název Wi-Fi; nezjišťuje, kde jste, nic z toho neukládá ani nikam neposílá.</string>
+    <string name="why_location">Aby Cast Relay sdílel jen na vybraných Wi-Fi, potřebuje znát název Wi-Fi, ke které je telefon připojený. Android ho počítá za vaši polohu (podle názvů Wi-Fi jde poznat, kde jste), a proto ho dá jen s oprávněním k poloze. Cast Relay běží na pozadí, v dalším kroku proto zvolte „Povolit vždy“.\n\nCast Relay čte jen název Wi-Fi: nezjišťuje, kde jste, nic neukládá ani nikam neposílá.</string>
     <string name="go_on">Pokračovat</string>
+    <string name="local_network_log">Cast Relay nevidí místní síť (televizi, aplikaci YouTube): povolte mu „Zařízení v okolí“.</string>
 </resources>

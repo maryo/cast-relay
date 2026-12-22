@@ -29,7 +29,8 @@ serve the TV its videos over DLNA, does it. Any DLNA renderer will do.
   each TV found (or those chosen); playing, pausing and seeking are done
   from the phone, as with a TV that casts.
 - **Plays on the TV.** The video is fetched with yt-dlp and converted live
-  by FFmpeg to H.264 and AC-3, scaled to the TV's resolution, and served to
+  by FFmpeg to H.264 or HEVC and AC-3 or AAC (on a graphics card or the
+  phone's encoder, if wished), scaled to the TV's resolution, and served to
   the TV over DLNA.
 - **Audio tracks and subtitles.** The languages chosen are put in as
   tracks the TV can switch between (Matroska), the original audio first if

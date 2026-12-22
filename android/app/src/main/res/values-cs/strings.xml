@@ -55,7 +55,8 @@
     <string name="location_needed">Aby aplikace poznala název Wi-Fi i na pozadí, potřebuje polohu „Povolit vždy“.</string>
     <string name="allow">Povolit</string>
     <string name="connected">připojeno</string>
-    <string name="open_network">Tato Wi-Fi nemá heslo: vybrat ji nejde (síť se stejným názvem si může pustit kdokoli).</string>
+    <string name="open_network">Tato Wi-Fi nemá heslo: pozná se podle adresy vysílače, kterou vidí kdokoli poblíž. Slabší než heslo, ale lepší než nic.</string>
     <string name="no_network">Žádná síť: Cast Relay se nikde nenabídne.</string>
     <string name="waiting_for_network">Čeká na povolenou síť</string>
+    <string name="open_wifi">bez hesla</string>
 </resources>

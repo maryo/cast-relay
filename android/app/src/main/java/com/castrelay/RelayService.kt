@@ -162,10 +162,13 @@ class RelayService : Service() {
             }
         }
         networkCallback = cb
+        // networks chosen: waiting until the Wi-Fi is told (at once, when
+        // on one; else no callback, and waiting it stays)
+        val chosen = AppSettings.networksChosen(this)
+        synchronized(lock) { allowed = !chosen }
+        waiting.value = chosen
         cm.registerNetworkCallback(
             android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
-        // none yet (no Wi-Fi): decided now
-        synchronized(wifis) { decide() }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

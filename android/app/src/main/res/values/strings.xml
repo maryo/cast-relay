@@ -55,7 +55,8 @@
     <string name="location_needed">Telling the Wi-Fi\'s name in the background takes the location permission “Allow all the time”.</string>
     <string name="allow">Allow</string>
     <string name="connected">connected</string>
-    <string name="open_network">This Wi-Fi has no password: it can\'t be chosen (anyone could set up one of the same name).</string>
+    <string name="open_network">This Wi-Fi has no password: told by its access point\'s address, which anyone near can see. Weaker than a password, better than nothing.</string>
     <string name="no_network">No network: Cast Relay won\'t be offered anywhere.</string>
     <string name="waiting_for_network">Waiting for a network served</string>
+    <string name="open_wifi">without a password</string>
 </resources>

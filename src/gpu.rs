@@ -14,10 +14,13 @@
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Vendor {
     Nvidia,
     Amd,
     Intel,
+    /// A phone's own encoder (Android's MediaCodec).
+    Phone,
 }
 
 /// A graphics card that converts.
@@ -39,7 +42,7 @@ impl Card {
     pub fn device_args(&self) -> Vec<String> {
         let d3d = format!("d3d11va=dx:{}", self.index);
         match self.vendor {
-            Vendor::Nvidia => Vec::new(),
+            Vendor::Nvidia | Vendor::Phone => Vec::new(),
             Vendor::Amd => vec!["-init_hw_device".into(), d3d, "-init_hw_device".into(), "amf=gpu@dx".into()],
             Vendor::Intel => vec!["-init_hw_device".into(), d3d, "-init_hw_device".into(), "qsv=gpu@dx".into()],
         }
@@ -85,6 +88,18 @@ impl Card {
                 "-forced_idr".into(),
                 "1".into(),
             ],
+            // the rate aimed at two thirds of the limit, as AMD's
+            Vendor::Phone => vec![
+                "-c:v".into(),
+                format!("{codec}_mediacodec"),
+                // through the NDK: FFmpeg run as a program has no Java
+                "-ndk_codec".into(),
+                "1".into(),
+                "-bitrate_mode".into(),
+                "vbr".into(),
+                "-b:v".into(),
+                (rate * 2 / 3).to_string(),
+            ],
             Vendor::Intel => vec![
                 "-c:v".into(),
                 format!("{codec}_qsv"),
@@ -117,6 +132,9 @@ pub fn cards(ffmpeg: &Path) -> Vec<Card> {
     }
     for (vendor, index, name) in adapters() {
         cards.push(Card { vendor, name, id: String::new(), index });
+    }
+    if cfg!(target_os = "android") {
+        cards.push(Card { vendor: Vendor::Phone, name: "MediaCodec".into(), id: String::new(), index: 0 });
     }
     cards.retain(|c| works(ffmpeg, c));
     // ids: the name, a number after a second of the same

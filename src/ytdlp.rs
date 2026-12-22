@@ -222,6 +222,24 @@ pub fn program() -> PathBuf {
 /// yt-dlp's JSON of the video at `url`; failing, yt-dlp updated (YouTube
 /// changes, an old one stops working) and asked again.
 pub fn info(url: &str) -> anyhow::Result<Value> {
+    // in the Android app yt-dlp runs in the app (with its Python), asked
+    // over HTTP on the device
+    if let Ok(bridge) = std::env::var("CAST_RELAY_YTDLP_URL") {
+        let enc: String = url
+            .bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect();
+        let resp = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .get(&format!("{bridge}/info?url={enc}"))
+            .call();
+        return match resp {
+            Ok(r) => serde_json::from_reader(r.into_reader()).context("yt-dlp's JSON"),
+            Err(ureq::Error::Status(_, r)) => bail!("yt-dlp: {}", r.into_string().unwrap_or_default().trim()),
+            Err(e) => Err(e).context("asking the app's yt-dlp"),
+        };
+    }
     let ask = || -> anyhow::Result<Value> {
         let out = Command::new(program())
             .args(["-J", "--no-playlist", "--no-warnings", url])

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="running">Cast Relay běží</string>
+    <string name="stopped">Cast Relay je zastavený</string>
+    <string name="start">Spustit</string>
+    <string name="stop">Zastavit</string>
+    <string name="device">Zařízení</string>
+    <string name="looking">Hledám zařízení…</string>
+    <string name="name">Název v aplikacích</string>
+    <string name="name_default">Podle zařízení, s (Cast Relay)</string>
+    <string name="log">Log</string>
+    <string name="receiving">Videa se přehrávají na zařízení</string>
+</resources>

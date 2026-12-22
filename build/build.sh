@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Cast Relay in Docker. Usage: build/build.sh [windows|linux|android|test] [extra cargo args]
+# Build Cast Relay in Docker. Usage: build/build.sh [windows|linux|android|apk|test] [extra cargo args]
 set -eu
 cd "$(dirname "$0")/.."
 target="${1:-windows}"; [ $# -gt 0 ] && shift
@@ -37,6 +37,15 @@ case "$target" in
                  -e CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang \
                  cast-relay-build cargo build --release --target aarch64-linux-android "$@"
              echo "target/docker/aarch64-linux-android/release/cast-relay" ;;
+    # the Android app (Kotlin, Compose; build/android's image): the core
+    # built for Android goes in as its native library, run as a program
+    apk)     "$0" android
+             mkdir -p android/app/src/main/jniLibs/arm64-v8a
+             cp target/docker/aarch64-linux-android/release/cast-relay android/app/src/main/jniLibs/arm64-v8a/libcastrelay.so
+             docker build -q -t cast-relay-android build/android >/dev/null
+             docker run --rm -v "$PWD/android:/work" -v cast-relay-gradle:/root/.gradle -v cast-relay-android-key:/root/.android \
+                 cast-relay-android gradle --no-daemon -q assembleDebug "$@"
+             echo "android/app/build/outputs/apk/debug/app-debug.apk" ;;
     linux)   run cargo build --release "$@"
              echo "target/docker/release/cast-relay" ;;
     test)    run cargo test "$@" ;;

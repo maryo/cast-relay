@@ -423,7 +423,9 @@ fn input_args(args: &mut Vec<String>, s: &Stream, local: &Local, kind: &str, sta
         c.hint(start.as_secs_f64());
         if let Ok(p) = c.playlist_file(&crate::server::hls_base(kind)) {
             // the segments through Cast Relay's server (see hls)
-            for a in ["-protocol_whitelist", "file,http,tcp", "-http_persistent", "0"] {
+            // (a segment's content needn't match its name's .ts: YouTube's
+            // audio is plain AAC for some clients, which FFmpeg 7.1 refuses)
+            for a in ["-protocol_whitelist", "file,http,tcp", "-http_persistent", "0", "-extension_picky", "0"] {
                 args.push(a.into());
             }
             seek(args);

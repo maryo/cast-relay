@@ -1527,7 +1527,7 @@ impl MainWindow {
         for c in self.cards.iter().flatten() {
             let note = match c.vendor {
                 Vendor::Intel => tr(" (nevyzkoušeno)", " (untried)"),
-                Vendor::Nvidia | Vendor::Amd => "",
+                Vendor::Nvidia | Vendor::Amd | Vendor::Phone => "",
             };
             v.push((c.id.clone(), format!("{}{note}", c.id)));
         }

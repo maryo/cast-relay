@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="running">Cast Relay is running</string>
+    <string name="stopped">Cast Relay is stopped</string>
+    <string name="start">Start</string>
+    <string name="stop">Stop</string>
+    <string name="device">Device</string>
+    <string name="looking">Looking for devices…</string>
+    <string name="name">Name in apps</string>
+    <string name="name_default">The device\'s, with (Cast Relay)</string>
+    <string name="log">Log</string>
+    <string name="receiving">Casts are played on the device</string>
+</resources>

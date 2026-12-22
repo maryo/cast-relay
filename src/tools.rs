@@ -138,6 +138,10 @@ pub fn ytdlp() -> PathBuf {
 /// Updates yt-dlp (its own -U, when it may write where it is); whether it
 /// changed.
 pub fn update_ytdlp() -> anyhow::Result<bool> {
+    // the Android app's yt-dlp is the app's to update
+    if std::env::var_os("CAST_RELAY_YTDLP_URL").is_some() {
+        return Ok(false);
+    }
     use anyhow::Context;
     let program = ytdlp();
     let mut cmd = std::process::Command::new(&program);

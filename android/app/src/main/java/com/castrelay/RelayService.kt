@@ -25,6 +25,8 @@ import kotlin.concurrent.thread
 class RelayService : Service() {
     companion object {
         val running = MutableStateFlow(false)
+        /** Settings changed while running: the core takes them when restarted. */
+        val restartPending = MutableStateFlow(false)
         private val _log = MutableStateFlow("")
         val log: StateFlow<String> get() = _log
 
@@ -75,6 +77,7 @@ class RelayService : Service() {
         startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         if (process != null) return START_STICKY
         running.value = true
+        restartPending.value = false
         logFile = File(filesDir, "cast-relay.log").apply { writeText("") }
         val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         multicast = wm.createMulticastLock("cast-relay").apply { setReferenceCounted(false); acquire() }

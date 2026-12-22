@@ -58,6 +58,7 @@ fun Screen() {
     val context = LocalContext.current
     val running by RelayService.running.collectAsState()
     val log by RelayService.log.collectAsState()
+    val restartPending by RelayService.restartPending.collectAsState()
     val settings = remember { Settings.load(context) }
 
     // as on Windows: the settings first, the log in its own tab
@@ -65,6 +66,7 @@ fun Screen() {
     Scaffold(topBar = { TopAppBar(title = { Text("Cast Relay") }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             Card(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
+              Column {
                 Row(Modifier.padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text(
                         stringResource(if (running) R.string.running else R.string.stopped),
@@ -79,6 +81,16 @@ fun Screen() {
                         }
                     }
                 }
+                // settings changed while running: a restart offered (as on Windows)
+                if (running && restartPending) {
+                    Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f))
+                        OutlinedButton(onClick = { RelayService.restart(context) }, Modifier.padding(start = 16.dp)) {
+                            Text(stringResource(R.string.restart))
+                        }
+                    }
+                }
+              }
             }
             PrimaryTabRow(selectedTabIndex = tab, Modifier.padding(top = 8.dp)) {
                 listOf(R.string.playing, R.string.advanced, R.string.log).forEachIndexed { i, title ->

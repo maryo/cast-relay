@@ -76,28 +76,21 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
     // each change shown at once (the JSON isn't observable)
     var changes by remember { mutableStateOf(0) }
     val running by RelayService.running.collectAsState()
-    var changed by remember { mutableStateOf(false) }
     fun set(key: String, value: Any?) {
         config.set(key, value)
         changes++
-        changed = true
+        if (running) RelayService.restartPending.value = true
     }
     var devices by remember { mutableStateOf<List<Device>?>(null) }
     LaunchedEffect(Unit) {
         devices = withContext(Dispatchers.IO) { findDevices(context) }
     }
 
+    // kept across the redraw after each change (else back at the top)
+    val scroll = rememberScrollState()
     run {
         key(changes) {
-            Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (changed && running) {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f))
-                            TextButton(onClick = { RelayService.restart(context); changed = false }) { Text(stringResource(R.string.restart)) }
-                        }
-                    }
-                }
+            Column(modifier.verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (page == 0) {
                 // the devices: all, or those ticked
                 val chosen = config.list("devices")

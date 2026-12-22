@@ -206,6 +206,14 @@ fn now_playing_fields(p: &Option<Playing>) -> Value {
     }
 }
 
+/// Whether a setPlaylist only tells the list (a phone connecting): its
+/// eventType PLAYLIST_SET and no time.
+fn is_list_only(event_details: &str, current_time: &str) -> bool {
+    let event = serde_json::from_str::<Value>(event_details).ok();
+    let kind = event.as_ref().and_then(|e| e.get("eventType")).and_then(Value::as_str).unwrap_or("");
+    kind == "PLAYLIST_SET" && current_time.trim().is_empty()
+}
+
 fn state_change_fields(p: &Playing) -> Value {
     json!({
         "state": p.status, "currentTime": p.position, "duration": p.duration, "cpn": p.cpn,
@@ -276,6 +284,15 @@ impl Ctx {
                     return;
                 }
                 self.set_queue(&m);
+                // a phone (re)connecting, its cast menu opened say, sends its
+                // own last list (eventType PLAYLIST_SET, no time): only the
+                // queue, nothing played (it restarted a video gone on from,
+                // or played here what was cast elsewhere); a video chosen
+                // comes as VIDEO_SELECTED with a time
+                if is_list_only(&m.field("eventDetails"), &m.field("currentTime")) {
+                    self.send(vec![("nowPlaying", now_playing_fields(&self.playing())), ("onHasPreviousNextChanged", self.nav())]);
+                    return;
+                }
                 let at: f64 = m.field("currentTime").parse().unwrap_or(0.0);
                 let index = self.index_of(&video_id, &m.field("currentIndex"));
                 self.play_or_stop(&video_id, index, at);
@@ -834,6 +851,15 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn list_only() {
+        let set = r#"{"eventType":"PLAYLIST_SET","userAvatarUri":"x"}"#;
+        assert!(super::is_list_only(set, ""));
+        assert!(!super::is_list_only(set, "12.5"));
+        assert!(!super::is_list_only(r#"{"videoId":"a","eventType":"VIDEO_SELECTED"}"#, "0"));
+        assert!(!super::is_list_only("", ""));
+    }
+
     use super::*;
 
     #[test]

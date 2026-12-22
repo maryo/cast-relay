@@ -400,6 +400,9 @@ enum Msg {
     SourceHeight(Option<usize>),
     OriginalAudio(bool),
     LanguageTyped(Which, String),
+    /// Clicked into (true) or left: nothing typed, the likely languages
+    /// offered while in it.
+    LanguageFocus(Which, bool),
     LanguageChosen(Which, String),
     /// A language's chip pressed (dragging starts), another entered while
     /// so (it takes that place), the button let go.
@@ -474,6 +477,9 @@ struct MainWindow {
     subtitle_languages: Vec<String>,
     /// What is typed to add a language, audio's and subtitles'.
     language_typed: [String; 2],
+    /// The language box clicked into (nothing typed: the likely ones
+    /// offered), until one is chosen or it is left.
+    language_focus: [bool; 2],
     /// A language's chip being dragged: its list and place.
     dragging: Option<(Which, usize)>,
     /// The window's size (the chips wrap by its width; the log shows the
@@ -520,25 +526,47 @@ struct MainWindow {
     close_after_save: bool,
 }
 
+/// The languages likeliest wanted: Windows's, then English.
+fn likely_languages() -> Vec<&'static str> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
+    }
+    let mut buf = [0u16; 85];
+    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    let own = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
+    let own = crate::subtitles::primary(&own).to_string();
+    let mut v: Vec<&'static str> = LANGUAGES.iter().filter(|l| l.0 == own).map(|l| l.0).collect();
+    if !v.contains(&"en") {
+        v.push("en");
+    }
+    v
+}
+
 /// The languages offered that aren't in the list whose names have the
-/// text typed (in the window's language; the first ten, by name).
-fn suggestions(list: &[String], typed: &str) -> Vec<String> {
+/// text typed (in the window's language; the first ten: those starting so,
+/// Windows's and English first). Nothing typed: the likely ones while the
+/// box is clicked into.
+fn suggestions(list: &[String], typed: &str, focused: bool) -> Vec<String> {
     let fold = |t: &str| deunicode::deunicode(t).to_lowercase();
     let typed = fold(typed.trim());
-    // nothing typed: no list (it would open again after one is chosen)
+    let likely = likely_languages();
+    let not_in = |code: &str| !list.iter().any(|c| crate::subtitles::primary(c) == code);
     if typed.is_empty() {
-        return Vec::new();
+        if !focused {
+            return Vec::new();
+        }
+        return likely.iter().filter(|c| not_in(c)).filter_map(|c| LANGUAGES.iter().find(|l| l.0 == *c)).map(|l| tr(l.1, l.2).to_string()).collect();
     }
-    let mut names: Vec<String> = LANGUAGES
+    let mut found: Vec<(&str, String)> = LANGUAGES
         .iter()
-        .filter(|l| !list.iter().any(|c| crate::subtitles::primary(c) == l.0))
-        .map(|l| tr(l.1, l.2).to_string())
-        .filter(|n| fold(n).contains(&typed))
+        .filter(|l| not_in(l.0))
+        .map(|l| (l.0, tr(l.1, l.2).to_string()))
+        .filter(|(_, n)| fold(n).contains(&typed))
         .collect();
-    // those starting so first
-    names.sort_by_key(|n| (!fold(n).starts_with(&typed), fold(n)));
-    names.truncate(10);
-    names
+    found.sort_by_key(|(c, n)| (!fold(n).starts_with(&typed), !likely.contains(c), fold(n)));
+    found.truncate(10);
+    found.into_iter().map(|(_, n)| n).collect()
 }
 
 /// The code of a language named so (in either language).
@@ -670,6 +698,7 @@ impl Component for MainWindow {
             audio_languages: Vec::new(),
             subtitle_languages: Vec::new(),
             language_typed: [String::new(), String::new()],
+            language_focus: [false, false],
             dragging: None,
             width: 800.0,
             height: 760.0,
@@ -843,6 +872,7 @@ impl Component for MainWindow {
             }
             Msg::OriginalAudio(v) => self.config.prefer_original_audio = v,
             Msg::LanguageTyped(which, t) => self.language_typed[which as usize] = t,
+            Msg::LanguageFocus(which, f) => self.language_focus[which as usize] = f,
             Msg::LanguageChosen(which, name) => {
                 let list = if which == Which::Audio { &mut self.audio_languages } else { &mut self.subtitle_languages };
                 if let Some(code) = language_code(&name) {
@@ -851,6 +881,8 @@ impl Component for MainWindow {
                     }
                 }
                 self.language_typed[which as usize].clear();
+                // (not offered again at once: the list would open again)
+                self.language_focus[which as usize] = false;
             }
             Msg::ChipPressed(which, i) => self.dragging = Some((which, i)),
             Msg::ChipEntered(which, j, pressed) => match self.dragging {
@@ -1785,15 +1817,20 @@ impl MainWindow {
             })
             .collect();
         let typed = &self.language_typed[which as usize];
-        let add: View = AutoSuggestBox::new()
+        let add = AutoSuggestBox::new()
             .width(170.0)
             .placeholder_text(tr("Přidat jazyk…", "Add a language…"))
             // a search box, not a button: a magnifier in it
             .query_icon(Icon::symbol(Symbol::Find))
             .text(typed.as_str())
-            .items_source(suggestions(list, typed))
+            .items_source(suggestions(list, typed, self.language_focus[which as usize]))
             .on_text_changed(context.callback(move |t: Rc<str>| Msg::LanguageTyped(which, t.to_string())))
-            .on_suggestion_chosen(context.callback(move |t: Rc<str>| Msg::LanguageChosen(which, t.to_string())))
+            .on_suggestion_chosen(context.callback(move |t: Rc<str>| Msg::LanguageChosen(which, t.to_string())));
+        // its focus told by a border around it (the box has no such events)
+        let add: View = Border::new()
+            .content(add)
+            .on_got_focus(context.callback(move |_: FocusEventInfo| Msg::LanguageFocus(which, true)))
+            .on_lost_focus(context.callback(move |_: FocusEventInfo| Msg::LanguageFocus(which, false)))
             .into();
         // lines as wide as the column (the window's less the names and margins)
         let room = (self.width - 290.0).max(200.0);

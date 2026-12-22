@@ -60,19 +60,11 @@ fun Screen() {
     val log by RelayService.log.collectAsState()
     val settings = remember { Settings.load(context) }
 
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    if (showSettings) {
-        androidx.activity.compose.BackHandler { showSettings = false }
-        SettingsScreen(onBack = { showSettings = false })
-        return
-    }
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Cast Relay") }, actions = {
-            TextButton(onClick = { showSettings = true }) { Text(stringResource(R.string.settings)) }
-        })
-    }) { padding ->
-        Column(Modifier.padding(padding).padding(16.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Card(Modifier.fillMaxWidth()) {
+    // as on Windows: the settings first, the log in its own tab
+    var tab by rememberSaveable { mutableStateOf(0) }
+    Scaffold(topBar = { TopAppBar(title = { Text("Cast Relay") }) }) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            Card(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
                 Row(Modifier.padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text(
                         stringResource(if (running) R.string.running else R.string.stopped),
@@ -88,9 +80,16 @@ fun Screen() {
                     }
                 }
             }
-            Text(stringResource(R.string.log), style = MaterialTheme.typography.titleSmall)
-            SelectionContainer(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState(), reverseScrolling = true)) {
-                Text(log, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+            PrimaryTabRow(selectedTabIndex = tab, Modifier.padding(top = 8.dp)) {
+                listOf(R.string.playing, R.string.advanced, R.string.log).forEachIndexed { i, title ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(stringResource(title)) })
+                }
+            }
+            when (tab) {
+                0, 1 -> SettingsTab(tab, Modifier.weight(1f))
+                else -> SelectionContainer(Modifier.weight(1f).fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
+                    Text(log, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
             }
         }
     }

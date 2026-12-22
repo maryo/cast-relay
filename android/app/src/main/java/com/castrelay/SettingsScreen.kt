@@ -10,7 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
@@ -58,15 +57,20 @@ private val heights = listOf(720 to "HD (1280 Ã— 720)", 1080 to "Full HD (1920 Ã
 fun languageName(code: String): String =
     Locale.forLanguageTag(code).getDisplayLanguage(Locale.getDefault()).replaceFirstChar { it.titlecase(Locale.getDefault()) }
 
-/** The languages to add: ISO 639-1, by their names. */
-private val languages: List<String> by lazy {
-    val c = Collator.getInstance()
-    Locale.getISOLanguages().filter { languageName(it) != it }.sortedWith { a, b -> c.compare(languageName(a), languageName(b)) }
-}
+/** The languages to add: ISO 639-1 (those with a name), the phone's and
+ * English first, the rest by name. */
+private val languages: List<String>
+    get() {
+        val c = Collator.getInstance()
+        val named = Locale.getISOLanguages().filter { languageName(it).isNotBlank() && languageName(it) != it }
+        val first = listOf(Locale.getDefault().language, "en").distinct().filter { it in named }
+        return first + (named - first.toSet()).sortedWith { a, b -> c.compare(languageName(a), languageName(b)) }
+    }
 
+/** One tab of the settings: 0 playing, 1 advanced. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val config = remember { Config(context) }
     // each change shown at once (the JSON isn't observable)
@@ -83,14 +87,9 @@ fun SettingsScreen(onBack: () -> Unit) {
         devices = withContext(Dispatchers.IO) { findDevices(context) }
     }
 
-    Scaffold(topBar = {
-        TopAppBar(
-            title = { Text(stringResource(R.string.settings)) },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
-        )
-    }) { padding ->
+    run {
         key(changes) {
-            Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (changed && running) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -99,7 +98,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                Section(stringResource(R.string.playing))
+                if (page == 0) {
                 // the devices: all, or those ticked
                 val chosen = config.list("devices")
                 Text(stringResource(R.string.devices), style = MaterialTheme.typography.titleSmall)
@@ -131,7 +130,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Pick(stringResource(R.string.audio_codec), listOf("ac3" to "AC-3 (Dolby Digital)", "aac" to "AAC"), config.string("audio_codec", "ac3")) { set("audio_codec", it) }
                 Switch(stringResource(R.string.volume_control), config.bool("volume_control", false)) { set("volume_control", it) }
 
-                Section(stringResource(R.string.advanced))
+                } else {
                 LanguagePick()
                 Pick(
                     stringResource(R.string.converted_by),
@@ -158,6 +157,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                }
             }
         }
     }
@@ -172,11 +172,6 @@ fun findDevices(context: Context): List<Device> = try {
     parseDevices(p.inputStream.bufferedReader().readLines())
 } catch (e: Exception) {
     emptyList()
-}
-
-@Composable
-private fun Section(title: String) {
-    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
 }
 
 @Composable
@@ -219,7 +214,9 @@ private fun <T> Pick(label: String, options: List<Pair<T, String>>, current: T, 
 /** Languages in their order, each removable, more added from a list. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Languages(label: String, codes: List<String>, onChange: (List<String>) -> Unit) {
+private fun Languages(label: String, given: List<String>, onChange: (List<String>) -> Unit) {
+    // an empty one added by an earlier version: dropped
+    val codes = given.filter { it.isNotBlank() }
     var adding by remember { mutableStateOf(false) }
     Column {
         Text(label, style = MaterialTheme.typography.titleSmall)
@@ -248,10 +245,13 @@ private fun Languages(label: String, codes: List<String>, onChange: (List<String
             text = {
                 Column {
                     OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.search)) })
-                    val shown = languages.filter { it !in codes && fold(languageName(it)).contains(fold(query)) }
+                    val all = remember { languages }
+                    val shown = all.filter { it !in codes && fold(languageName(it)).contains(fold(query)) }
                     Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                         shown.forEach { code ->
                             Text(languageName(code), Modifier.fillMaxWidth().clickable { onChange(codes + code); adding = false }.padding(vertical = 10.dp))
+                            // the phone's and English apart from the rest
+                            if (query.isBlank() && code == "en") HorizontalDivider()
                         }
                     }
                 }

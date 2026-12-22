@@ -117,8 +117,13 @@ fun Screen() {
             }
             when (tab) {
                 0, 1 -> SettingsTab(tab, Modifier.weight(1f))
-                else -> SelectionContainer(Modifier.weight(1f).fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
-                    // the app's font, small; each line's time dimmed
+                // a console's panel: monospaced, rounded as the bar above
+                else -> Surface(
+                    Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                    shape = topShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) { SelectionContainer(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true).padding(horizontal = 20.dp, vertical = 16.dp)) {
+                    // each line's time dimmed
                     val dim = MaterialTheme.colorScheme.onSurfaceVariant
                     val text = remember(log, dim) {
                         androidx.compose.ui.text.buildAnnotatedString {
@@ -132,8 +137,8 @@ fun Screen() {
                             }
                         }
                     }
-                    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                }
+                    Text(text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurface)
+                } }
             }
         }
     }

@@ -163,12 +163,14 @@ class RelayService : Service() {
     private fun watchNetworks() {
         val cm = getSystemService(android.net.ConnectivityManager::class.java)
         val wifis = mutableMapOf<android.net.Network, String?>()
+        // as when started: changed, they apply at a restart (as the rest)
+        val chosenNow = AppSettings.networksChosen(this)
+        val served = AppSettings.networks(this)
         fun decide() {
-            val chosen = AppSettings.networksChosen(this)
             val now = wifis.values.filterNotNull()
-            val ok = !chosen || now.any { it in AppSettings.networks(this) }
+            val ok = !chosenNow || now.any { it in served }
             if (ok == allowed) return
-            add(if (ok) "on a network served (${now.joinToString()}): starting" else "not on a network served: stopped until one")
+            add(if (ok) "on a network served (${now.joinToString()}): starting" else "not on a network served (on: ${now.joinToString().ifEmpty { "none told" }}): stopped until one")
             waiting.value = !ok
             synchronized(lock) {
                 allowed = ok
@@ -179,7 +181,13 @@ class RelayService : Service() {
         }
         val cb = object : android.net.ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
             override fun onCapabilitiesChanged(n: android.net.Network, c: android.net.NetworkCapabilities) {
-                synchronized(wifis) { wifis[n] = networkKey(c); decide() }
+                // told without its name for a moment (Android does): the
+                // name known kept; left only when lost
+                synchronized(wifis) {
+                    val key = networkKey(c)
+                    if (key != null || n !in wifis) wifis[n] = key
+                    decide()
+                }
             }
             override fun onLost(n: android.net.Network) {
                 synchronized(wifis) { wifis.remove(n); decide() }
@@ -254,13 +262,16 @@ class RelayService : Service() {
                 }
                 val p = pb.start()
                 process = p
-                p.inputStream.bufferedReader().forEachLine { line ->
+                // (its output cut off when stopped for the network)
+                try { p.inputStream.bufferedReader().forEachLine { line ->
                     add(line)
                     // the local network refused (no permission): said what to do
                     if ("Operation not permitted" in line && Build.VERSION.SDK_INT >= 37 &&
                         checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         add(getString(R.string.local_network_log))
                     }
+                } } catch (e: java.io.IOException) {
+                    if (!stoppedForNetwork) throw e
                 }
                 add("stopped (${p.waitFor()})")
                 process = null

@@ -46,4 +46,5 @@
     <string name="language">Jazyk</string>
     <string name="as_the_phone">Podle telefonu</string>
     <string name="name">Název</string>
+    <string name="start_at_boot">Spouštět po zapnutí telefonu</string>
 </resources>

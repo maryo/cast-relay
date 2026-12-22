@@ -133,6 +133,8 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
 
                 } else {
                 LanguagePick()
+                var atBoot by remember { mutableStateOf(AppSettings.startAtBoot(context)) }
+                Switch(stringResource(R.string.start_at_boot), atBoot) { atBoot = it; AppSettings.setStartAtBoot(context, it) }
                 Pick(
                     stringResource(R.string.converted_by),
                     listOf("MediaCodec" to context.getString(R.string.phone_encoder), "cpu" to context.getString(R.string.processor)),

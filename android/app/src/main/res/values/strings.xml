@@ -46,4 +46,5 @@
     <string name="language">Language</string>
     <string name="as_the_phone">As the phone is set</string>
     <string name="name">Name</string>
+    <string name="start_at_boot">Start when the phone is switched on</string>
 </resources>

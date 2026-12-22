@@ -1,0 +1,29 @@
+package com.castrelay
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+
+/** The phone switched on: Cast Relay started, when so set (on by default). */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        if (!AppSettings.startAtBoot(context)) return
+        // updated: started again only if it ran (the update stopped it)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED && !AppSettings.wasRunning(context)) return
+        Settings.load(context).save(context)
+        RelayService.start(context)
+    }
+}
+
+/** The app's own settings (not the core's config.json). */
+object AppSettings {
+    private fun prefs(context: Context) = context.getSharedPreferences("app", Context.MODE_PRIVATE)
+
+    fun startAtBoot(context: Context) = prefs(context).getBoolean("start_at_boot", true)
+    fun setStartAtBoot(context: Context, on: Boolean) = prefs(context).edit().putBoolean("start_at_boot", on).apply()
+
+    /** Running when last known (started, not stopped by the user). */
+    fun wasRunning(context: Context) = prefs(context).getBoolean("running", false)
+    fun setRunning(context: Context, on: Boolean) = prefs(context).edit().putBoolean("running", on).apply()
+}

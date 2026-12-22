@@ -28,9 +28,11 @@ import kotlin.concurrent.thread
  * - POST /check (the arguments): "ok" when FFmpeg ran them through;
  * - POST /output (the arguments): what FFmpeg wrote (its help, say).
  */
-class Bridge(private val cache: File) {
+class Bridge(private val cache: File, private val onBusy: (Boolean) -> Unit = {}) {
     private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val runs = Executors.newCachedThreadPool()
+    /** FFmpeg runs streaming now (onBusy told when the first starts, the last ends). */
+    private val streaming = java.util.concurrent.atomic.AtomicInteger(0)
     val url: String get() = "http://127.0.0.1:${server.localPort}"
 
     fun start() {
@@ -104,6 +106,11 @@ class Bridge(private val cache: File) {
 
     /** FFmpeg's output through a FIFO (it writes "pipe:" there) to the core. */
     private fun run(s: Socket, given: List<String>) {
+        if (streaming.incrementAndGet() == 1) onBusy(true)
+        try { stream(s, given) } finally { if (streaming.decrementAndGet() == 0) onBusy(false) }
+    }
+
+    private fun stream(s: Socket, given: List<String>) {
         val fifo = File(cache, "ffmpeg-${System.nanoTime()}.fifo")
         Os.mkfifo(fifo.path, "600".toInt(8))
         // -y: the FIFO is there already (FFmpeg won't write over a file without it)

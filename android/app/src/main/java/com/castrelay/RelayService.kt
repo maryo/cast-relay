@@ -19,8 +19,10 @@ import kotlin.concurrent.thread
 /**
  * Cast Relay receiving casts: the core (libcastrelay.so, the same Rust
  * program as on Windows) run while the service is, with yt-dlp (see
- * YtdlpBridge) and FFmpeg from youtubedl-android; multicast let in (the
- * network's searches), the Wi-Fi kept on.
+ * YtdlpBridge) and FFmpeg (FFmpegKit). Idle it only listens: multicast
+ * let in (the apps' and devices' searches), the phone free to sleep
+ * otherwise; while a video streams the Wi-Fi kept at full speed and the
+ * processor awake (converting with the screen off).
  */
 class RelayService : Service() {
     companion object {
@@ -33,7 +35,24 @@ class RelayService : Service() {
         /** The log file (the last run's), besides the screen's. */
         var logFile: File? = null
 
-        fun add(line: String) {
+        private val utc = Regex("""^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC """)
+        private val stamp = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+        /** In the phone's time: the core's (UTC, it knows no time zones
+         * here) turned so, the app's own lines stamped. */
+        private fun local(line: String): String {
+            val m = utc.find(line)
+            val time = if (m != null) {
+                java.time.LocalDateTime.parse(m.groupValues[1], stamp).atZone(java.time.ZoneOffset.UTC)
+                    .withZoneSameInstant(java.time.ZoneId.systemDefault()).format(stamp)
+            } else {
+                java.time.LocalDateTime.now().format(stamp)
+            }
+            return time + " " + (if (m != null) line.substring(m.range.last + 1) else line)
+        }
+
+        fun add(given: String) {
+            val line = local(given)
             val lines = (_log.value + line + "\n").lines().takeLast(300)
             _log.value = lines.joinToString("\n")
             logFile?.let { f ->
@@ -44,14 +63,20 @@ class RelayService : Service() {
             }
         }
 
-        fun start(context: Context) =
+        fun start(context: Context) {
+            AppSettings.setRunning(context, true)
             context.startForegroundService(Intent(context, RelayService::class.java))
+        }
 
-        fun stop(context: Context) = context.stopService(Intent(context, RelayService::class.java))
+        /** Stopped by the user (not started again after an update). */
+        fun stop(context: Context) {
+            AppSettings.setRunning(context, false)
+            context.stopService(Intent(context, RelayService::class.java))
+        }
 
         /** Stopped and started again (the core reads its settings when it starts). */
         fun restart(context: Context) {
-            stop(context)
+            context.stopService(Intent(context, RelayService::class.java))
             Thread {
                 // the old core gone before the new one binds its ports
                 while (running.value) Thread.sleep(100)
@@ -70,6 +95,7 @@ class RelayService : Service() {
     private var bridge: Bridge? = null
     private var multicast: WifiManager.MulticastLock? = null
     private var wifi: WifiManager.WifiLock? = null
+    private var awake: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -82,7 +108,9 @@ class RelayService : Service() {
         val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         multicast = wm.createMulticastLock("cast-relay").apply { setReferenceCounted(false); acquire() }
         @Suppress("DEPRECATION")
-        wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "cast-relay").apply { acquire() }
+        wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "cast-relay").apply { setReferenceCounted(false) }
+        awake = getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "cast-relay:streaming").apply { setReferenceCounted(false) }
         thread(name = "cast-relay") { run() }
         return START_STICKY
     }
@@ -99,7 +127,7 @@ class RelayService : Service() {
             } catch (e: Exception) {
                 add("yt-dlp not updated: ${e.message}")
             }
-            val b = Bridge(cacheDir).also { it.start() }
+            val b = Bridge(cacheDir, ::streaming).also { it.start() }
             bridge = b
             add("bridge: ${b.url}")
             // FFmpeg runs inside the app (see Bridge): the config's name
@@ -112,6 +140,8 @@ class RelayService : Service() {
                 put("CAST_RELAY_FFMPEG_URL", b.url)
                 // told apart from another Cast Relay offering the same TV
                 put("CAST_RELAY_HOST_NAME", android.os.Build.MODEL)
+                // the core ends when this app does (see main.rs)
+                put("CAST_RELAY_EXIT_WITH_PARENT", "1")
                 put("TMPDIR", cacheDir.path)
                 put("HOME", filesDir.path)
             }
@@ -127,12 +157,24 @@ class RelayService : Service() {
         }
     }
 
+    /** A video streaming (or the last one ended): the locks it needs held. */
+    private fun streaming(on: Boolean) {
+        if (on) {
+            wifi?.acquire()
+            // (at most a day: let go should anything go wrong)
+            awake?.acquire(24 * 60 * 60 * 1000L)
+        } else {
+            wifi?.takeIf { it.isHeld }?.release()
+            awake?.takeIf { it.isHeld }?.release()
+        }
+    }
+
     override fun onDestroy() {
         process?.destroy()
         process = null
         bridge?.stop()
         multicast?.release()
-        wifi?.release()
+        streaming(false)
         running.value = false
         super.onDestroy()
     }

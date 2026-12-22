@@ -299,6 +299,16 @@ fn message_box(text: &str) {
 }
 
 fn main() -> anyhow::Result<()> {
+    // run by the Android app: ended with it (its end closes our input),
+    // not left running when the system kills the app
+    if std::env::var_os("CAST_RELAY_EXIT_WITH_PARENT").is_some() {
+        std::thread::spawn(|| {
+            use std::io::Read;
+            let mut buf = [0u8; 64];
+            while matches!(std::io::stdin().read(&mut buf), Ok(n) if n > 0) {}
+            std::process::exit(0);
+        });
+    }
     // Started without anything from Explorer (a double click, a shortcut):
     // the window. From a terminal it is a command line tool (`gui` opens
     // the window there).

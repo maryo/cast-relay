@@ -117,27 +117,30 @@ fun Screen() {
             }
             when (tab) {
                 0, 1 -> SettingsTab(tab, Modifier.weight(1f))
-                // a console's panel: monospaced, rounded as the bar above
-                else -> Surface(
-                    Modifier.weight(1f).fillMaxWidth().padding(16.dp),
-                    shape = topShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                ) { SelectionContainer(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true).padding(horizontal = 20.dp, vertical = 16.dp)) {
+                // monospaced, on the screen's background, inset as the settings
+                else -> Box(Modifier.weight(1f).fillMaxWidth()) { SelectionContainer(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true).padding(16.dp)) {
                     // each line's time dimmed
                     val dim = MaterialTheme.colorScheme.onSurfaceVariant
                     val text = remember(log, dim) {
                         androidx.compose.ui.text.buildAnnotatedString {
-                            log.lines().forEachIndexed { i, line ->
-                                if (i > 0) append("\n")
-                                val time = Regex("""^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d """).find(line)
-                                if (time != null) {
-                                    withStyle(androidx.compose.ui.text.SpanStyle(color = dim)) { append(time.value) }
-                                    append(line.substring(time.value.length))
-                                } else append(line)
+                            // a line wrapped: its rest indented a little (the next
+                            // entry where it starts)
+                            val hanging = androidx.compose.ui.text.ParagraphStyle(
+                                textIndent = androidx.compose.ui.text.style.TextIndent(restLine = 16.sp),
+                            )
+                            log.lines().forEach { line ->
+                                withStyle(hanging) {
+                                    // as the file has it, its time dimmed
+                                    val time = Regex("""^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d """).find(line)
+                                    if (time != null) {
+                                        withStyle(androidx.compose.ui.text.SpanStyle(color = dim)) { append(time.value) }
+                                        append(line.substring(time.value.length))
+                                    } else append(line)
+                                }
                             }
                         }
                     }
-                    Text(text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurface)
+                    Text(text, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
                 } }
             }
         }

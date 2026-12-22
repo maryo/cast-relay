@@ -102,6 +102,8 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
                 if (page == 0) {
                 // the devices: all, or those ticked
                 val chosen = config.list("devices")
+                // the heading and its choices together, as the networks'
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.devices), style = MaterialTheme.typography.bodyLarge)
                 Choice(stringResource(R.string.all_devices), chosen == null) { set("devices", null) }
                 Choice(stringResource(R.string.chosen_devices), chosen != null) { if (chosen == null) set("devices", emptyList<String>()) }
@@ -118,6 +120,7 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
                             Text(label, Modifier.padding(start = 8.dp))
                         }
                     }
+                }
                 }
                 Pick(stringResource(R.string.device_resolution), heights, config.int("max_height", 1080)) { set("max_height", it) }
                 Pick(stringResource(R.string.highest_quality), heights, config.int("source_height", 1080)) { set("source_height", it) }

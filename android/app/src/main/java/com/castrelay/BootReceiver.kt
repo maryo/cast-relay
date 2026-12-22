@@ -31,6 +31,10 @@ object AppSettings {
     fun networks(context: Context): Set<String> = prefs(context).getStringSet("networks", emptySet())!!.toSet()
     fun setNetworks(context: Context, names: Set<String>) = prefs(context).edit().putStringSet("networks", names).apply()
 
+    /** A permission asked for already (refused twice, Android asks no more). */
+    fun askedBefore(context: Context, permission: String) = prefs(context).getBoolean("asked:$permission", false)
+    fun setAskedBefore(context: Context, permission: String) = prefs(context).edit().putBoolean("asked:$permission", true).apply()
+
     /** Running when last known (started, not stopped by the user). */
     fun wasRunning(context: Context) = prefs(context).getBoolean("running", false)
     fun setRunning(context: Context, on: Boolean) = prefs(context).edit().putBoolean("running", on).apply()

@@ -22,6 +22,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Permissions answered: the screen looks for devices again. */
+/** The screen shown again (back from the system's settings): permissions
+ * checked anew. */
+val resumed = kotlinx.coroutines.flow.MutableStateFlow(0)
+
 object PermissionEvents {
     val listeners = mutableListOf<() -> Unit>()
 }
@@ -30,6 +34,11 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         PermissionEvents.listeners.toList().forEach { it() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed.value++
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,6 +89,7 @@ fun Screen() {
                     Button(onClick = { settings.save(context); RelayService.start(context) }, wide) { Text(stringResource(R.string.start)) }
                 }
             }
+            PermissionStrips(wide)
             if (running && restartPending) {
                 Strip(Modifier.padding(top = 8.dp)) {
                     Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
@@ -107,4 +117,55 @@ fun Strip(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Uni
     Card(modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, content = content)
     }
+}
+
+/** What a permission is, and why Cast Relay needs it. */
+private class Needed(val permission: String, val text: Int)
+
+/**
+ * The permissions Cast Relay can't work without, missing: each a strip
+ * saying what it is for, with a button asking for it; refused before
+ * (Android then asks no more), the app's settings opened.
+ */
+@Composable
+fun PermissionStrips(wide: Modifier) {
+    val context = LocalContext.current
+    val activity = context as android.app.Activity
+    val again by resumed.collectAsState()
+    var asked by remember { mutableStateOf(0) }
+    val needed = buildList {
+        if (Build.VERSION.SDK_INT >= 37) add(Needed("android.permission.ACCESS_LOCAL_NETWORK", R.string.local_network_needed))
+        if (Build.VERSION.SDK_INT >= 33) add(Needed(Manifest.permission.POST_NOTIFICATIONS, R.string.notifications_needed))
+    }
+    val missing = remember(again, asked) {
+        needed.filter { context.checkSelfPermission(it.permission) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+    }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        asked++
+        if (granted) {
+            // the core started without it: started again
+            if (RelayService.running.value) RelayService.restart(context)
+        } else {
+            settingsOf(context)
+        }
+    }
+    missing.forEach { n ->
+        Strip(Modifier.padding(top = 8.dp)) {
+            Text(stringResource(n.text), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+            Button(onClick = {
+                // refused for good: only the settings can allow it
+                if (!activity.shouldShowRequestPermissionRationale(n.permission) && AppSettings.askedBefore(context, n.permission)) settingsOf(context)
+                else { AppSettings.setAskedBefore(context, n.permission); ask.launch(n.permission) }
+            }, wide) { Text(stringResource(R.string.allow)) }
+        }
+    }
+}
+
+/** The app's page in the system's settings (its permissions). */
+fun settingsOf(context: android.content.Context) {
+    context.startActivity(
+        android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null))
+    )
 }

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.IBinder
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -229,7 +230,14 @@ class RelayService : Service() {
                 }
                 val p = pb.start()
                 process = p
-                p.inputStream.bufferedReader().forEachLine { add(it) }
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    add(line)
+                    // the local network refused (no permission): said what to do
+                    if ("Operation not permitted" in line && Build.VERSION.SDK_INT >= 37 &&
+                        checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        add(getString(R.string.local_network_needed))
+                    }
+                }
                 add("stopped (${p.waitFor()})")
                 process = null
                 if (!stoppedForNetwork) break

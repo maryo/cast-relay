@@ -378,9 +378,21 @@ private fun Networks() {
         location = r[android.Manifest.permission.ACCESS_FINE_LOCATION] == true
         if (location && !always) askAlways.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
     }
-    fun ask() {
+    fun request() {
         if (!location) askLocation.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
         else if (!always) askAlways.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
+    // why the location, said before Android asks
+    var explaining by remember { mutableStateOf(false) }
+    fun ask() { if (!location || !always) explaining = true }
+    if (explaining) {
+        AlertDialog(
+            onDismissRequest = { explaining = false },
+            title = { Text(stringResource(R.string.why_location_title)) },
+            text = { Text(stringResource(R.string.why_location)) },
+            confirmButton = { TextButton(onClick = { explaining = false; request() }) { Text(stringResource(R.string.go_on)) } },
+            dismissButton = { TextButton(onClick = { explaining = false }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
     // the Wi-Fi now (its name told while this screen shows)
     var current by remember { mutableStateOf<String?>(null) }

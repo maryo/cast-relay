@@ -120,8 +120,8 @@ fun Screen() {
                 // monospaced, on the screen's background, inset as the settings
                 else -> Box(Modifier.weight(1f).fillMaxWidth()) { SelectionContainer(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true).padding(16.dp)) {
                     // each line's time in the theme's own colour (told from the
-                    // text): its main one on light, the switch bar's on dark
-                    val dim = if (androidx.compose.foundation.isSystemInDarkTheme()) MaterialTheme.colorScheme.primaryContainer
+                    // text): its main one on light, the light one's on dark
+                    val dim = if (androidx.compose.foundation.isSystemInDarkTheme()) MaterialTheme.colorScheme.inversePrimary
                         else MaterialTheme.colorScheme.primary
                     val text = remember(log, dim) {
                         androidx.compose.ui.text.buildAnnotatedString {

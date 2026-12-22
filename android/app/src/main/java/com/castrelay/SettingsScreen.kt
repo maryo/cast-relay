@@ -5,6 +5,14 @@ import android.content.Context
 import android.os.Build
 import android.os.LocaleList
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -211,23 +219,59 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
     // an empty one added by an earlier version: dropped
     val codes = given.filter { it.isNotBlank() }
     var adding by remember { mutableStateOf(false) }
+    // reordered by dragging (held, then moved): the order while dragging
+    // kept here, saved when let go
+    var order by remember(codes) { mutableStateOf(codes) }
+    var dragged by remember { mutableStateOf<String?>(null) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val bounds = remember { mutableStateMapOf<String, Rect>() }
     Column {
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            codes.forEachIndexed { i, code ->
-                InputChip(
-                    modifier = Modifier.height(44.dp),
-                    selected = false,
-                    onClick = { if (i > 0) onChange(codes.toMutableList().apply { add(i - 1, removeAt(i)) }) },
-                    label = { Text(languageName(code)) },
-                    trailingIcon = {
-                        Icon(Icons.Default.Close, stringResource(R.string.remove), Modifier.size(18.dp).clickable { onChange(codes - code) })
-                    },
-                )
+            order.forEach { code ->
+                key(code) {
+                    val moving = dragged == code
+                    InputChip(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .onGloballyPositioned { bounds[code] = it.boundsInParent() }
+                            .zIndex(if (moving) 1f else 0f)
+                            .graphicsLayer {
+                                if (moving) {
+                                    translationX = offset.x
+                                    translationY = offset.y
+                                }
+                            }
+                            .pointerInput(code) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { dragged = code; offset = Offset.Zero },
+                                    onDrag = { change, d ->
+                                        change.consume()
+                                        offset += d
+                                        val from = bounds[code] ?: return@detectDragGesturesAfterLongPress
+                                        val at = from.center + offset
+                                        val target = bounds.entries.firstOrNull { it.key != code && it.key in order && it.value.contains(at) }
+                                        if (target != null) {
+                                            // moved there: its offset from its new place
+                                            order = order.toMutableList().apply { remove(code); add(order.indexOf(target.key), code) }
+                                            offset += from.topLeft - target.value.topLeft
+                                        }
+                                    },
+                                    onDragEnd = { dragged = null; offset = Offset.Zero; if (order != codes) onChange(order) },
+                                    onDragCancel = { dragged = null; offset = Offset.Zero; order = codes },
+                                )
+                            },
+                        selected = moving,
+                        onClick = {},
+                        label = { Text(languageName(code)) },
+                        trailingIcon = {
+                            Icon(Icons.Default.Close, stringResource(R.string.remove), Modifier.size(18.dp).clickable { onChange(codes - code) })
+                        },
+                    )
+                }
             }
             AssistChip(modifier = Modifier.height(44.dp), onClick = { adding = true }, label = { Text(stringResource(R.string.add_language)) }, leadingIcon = { Icon(Icons.Default.Add, null) })
         }
-        if (codes.size > 1) Text(stringResource(R.string.move_hint), style = MaterialTheme.typography.bodySmall)
     }
     if (adding) {
         var query by remember { mutableStateOf("") }

@@ -41,7 +41,6 @@
     <string name="name_help">Zařízení se v aplikacích ukážou jako „[TV]Samsung LED55 via %1$s“.</string>
     <string name="remove">Odebrat</string>
     <string name="add_language">Přidat jazyk</string>
-    <string name="move_hint">Klepnutím jazyk posunete o místo dopředu.</string>
     <string name="cancel">Zrušit</string>
     <string name="search">Hledat</string>
     <string name="language">Jazyk</string>

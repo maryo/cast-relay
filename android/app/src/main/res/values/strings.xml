@@ -41,7 +41,6 @@
     <string name="name_help">Devices show in the apps as “[TV]Samsung LED55 via %1$s”.</string>
     <string name="remove">Remove</string>
     <string name="add_language">Add a language</string>
-    <string name="move_hint">Tap a language to move it before the one before it.</string>
     <string name="cancel">Cancel</string>
     <string name="search">Search</string>
     <string name="language">Language</string>

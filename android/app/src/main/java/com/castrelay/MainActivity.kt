@@ -119,18 +119,14 @@ fun Screen() {
                 0, 1 -> SettingsTab(tab, Modifier.weight(1f))
                 // monospaced, on the screen's background, inset as the settings
                 else -> Box(Modifier.weight(1f).fillMaxWidth()) { SelectionContainer(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true).padding(16.dp)) {
-                    // each line's time dimmed
-                    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+                    // each line's time in the accent's colour (told from the text)
+                    val dim = MaterialTheme.colorScheme.primary
                     val text = remember(log, dim) {
                         androidx.compose.ui.text.buildAnnotatedString {
-                            // a line wrapped: its rest indented a little (the next
-                            // entry where it starts)
-                            val hanging = androidx.compose.ui.text.ParagraphStyle(
-                                textIndent = androidx.compose.ui.text.style.TextIndent(restLine = 16.sp),
-                            )
-                            log.lines().forEach { line ->
-                                withStyle(hanging) {
-                                    // as the file has it, its time dimmed
+                            log.lines().forEachIndexed { i, line ->
+                                if (i > 0) append("\n")
+                                run {
+                                    // as the file has it, its time coloured
                                     val time = Regex("""^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d """).find(line)
                                     if (time != null) {
                                         withStyle(androidx.compose.ui.text.SpanStyle(color = dim)) { append(time.value) }

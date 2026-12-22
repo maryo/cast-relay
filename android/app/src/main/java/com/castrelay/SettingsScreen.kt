@@ -90,11 +90,11 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
     val scroll = rememberScrollState()
     run {
         key(changes) {
-            Column(modifier.verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier.verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 if (page == 0) {
                 // the devices: all, or those ticked
                 val chosen = config.list("devices")
-                Text(stringResource(R.string.devices), style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.devices), style = MaterialTheme.typography.bodyLarge)
                 Choice(stringResource(R.string.all_devices), chosen == null) { set("devices", null) }
                 Choice(stringResource(R.string.chosen_devices), chosen != null) { if (chosen == null) set("devices", emptyList<String>()) }
                 if (chosen != null) {
@@ -212,10 +212,11 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
     val codes = given.filter { it.isNotBlank() }
     var adding by remember { mutableStateOf(false) }
     Column {
-        Text(label, style = MaterialTheme.typography.titleSmall)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             codes.forEachIndexed { i, code ->
                 InputChip(
+                    modifier = Modifier.height(44.dp),
                     selected = false,
                     onClick = { if (i > 0) onChange(codes.toMutableList().apply { add(i - 1, removeAt(i)) }) },
                     label = { Text(languageName(code)) },
@@ -224,7 +225,7 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
                     },
                 )
             }
-            AssistChip(onClick = { adding = true }, label = { Text(stringResource(R.string.add_language)) }, leadingIcon = { Icon(Icons.Default.Add, null) })
+            AssistChip(modifier = Modifier.height(44.dp), onClick = { adding = true }, label = { Text(stringResource(R.string.add_language)) }, leadingIcon = { Icon(Icons.Default.Add, null) })
         }
         if (codes.size > 1) Text(stringResource(R.string.move_hint), style = MaterialTheme.typography.bodySmall)
     }

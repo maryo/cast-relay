@@ -65,32 +65,26 @@ fun Screen() {
     var tab by rememberSaveable { mutableStateOf(0) }
     Scaffold(topBar = { TopAppBar(title = { Text("Cast Relay") }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            Card(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
-              Column {
-                Row(Modifier.padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text(
-                        stringResource(if (running) R.string.running else R.string.stopped),
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    if (running) {
-                        OutlinedButton(onClick = { RelayService.stop(context) }) { Text(stringResource(R.string.stop)) }
-                    } else {
-                        Button(onClick = { settings.save(context); RelayService.start(context) }) {
-                            Text(stringResource(R.string.start))
-                        }
-                    }
+            // two strips as on Windows: the state, and a restart offered
+            // after settings changed while running; buttons alike in width
+            val wide = Modifier.padding(start = 16.dp).widthIn(min = 132.dp)
+            Strip {
+                Text(
+                    stringResource(if (running) R.string.running else R.string.stopped),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                if (running) {
+                    OutlinedButton(onClick = { RelayService.stop(context) }, wide) { Text(stringResource(R.string.stop)) }
+                } else {
+                    Button(onClick = { settings.save(context); RelayService.start(context) }, wide) { Text(stringResource(R.string.start)) }
                 }
-                // settings changed while running: a restart offered (as on Windows)
-                if (running && restartPending) {
-                    Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f))
-                        OutlinedButton(onClick = { RelayService.restart(context) }, Modifier.padding(start = 16.dp)) {
-                            Text(stringResource(R.string.restart))
-                        }
-                    }
+            }
+            if (running && restartPending) {
+                Strip(Modifier.padding(top = 8.dp)) {
+                    Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    OutlinedButton(onClick = { RelayService.restart(context) }, wide) { Text(stringResource(R.string.restart)) }
                 }
-              }
             }
             PrimaryTabRow(selectedTabIndex = tab, Modifier.padding(top = 8.dp)) {
                 listOf(R.string.playing, R.string.advanced, R.string.log).forEachIndexed { i, title ->
@@ -104,5 +98,13 @@ fun Screen() {
                 }
             }
         }
+    }
+}
+
+/** A strip at the top: a card, its text and a button on a line. */
+@Composable
+fun Strip(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Card(modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, content = content)
     }
 }

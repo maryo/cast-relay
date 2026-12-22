@@ -236,8 +236,23 @@ impl Ctx {
             "setPlaylist" | "updatePlaylist" | "play" | "pause" | "seekTo" | "stopVideo" | "next" | "previous" | "setVolume"
             | "setSubtitlesTrack" | "setAudioTrack" | "setAutoplayMode" | "remoteConnected" | "remoteDisconnected" => {
                 let payload = if m.payload.is_null() { String::new() } else { m.payload.to_string() };
-                let short: String = payload.chars().take(200).collect();
-                crate::info!("youtube: {} {short}{}", m.name, if short.len() < payload.len() { "…" } else { "" })
+                if m.name == "setPlaylist" {
+                    // what it asks for (its tracking tokens left out): a phone
+                    // reconnecting sends one too
+                    let f = |k: &str| m.field(k);
+                    crate::info!(
+                        "youtube: setPlaylist videoId={} currentIndex={} currentTime={} listId={} eventDetails={}",
+                        f("videoId"),
+                        f("currentIndex"),
+                        f("currentTime"),
+                        f("listId"),
+                        f("eventDetails")
+                    );
+                    crate::debug!("youtube: setPlaylist {payload}");
+                } else {
+                    let short: String = payload.chars().take(200).collect();
+                    crate::info!("youtube: {} {short}{}", m.name, if short.len() < payload.len() { "…" } else { "" })
+                }
             }
             _ => crate::debug!("lounge: got {} {}", m.name, if m.payload.is_null() { String::new() } else { m.payload.to_string() }),
         }

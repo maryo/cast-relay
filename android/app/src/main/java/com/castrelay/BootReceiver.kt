@@ -23,6 +23,14 @@ object AppSettings {
     fun startAtBoot(context: Context) = prefs(context).getBoolean("start_at_boot", true)
     fun setStartAtBoot(context: Context, on: Boolean) = prefs(context).edit().putBoolean("start_at_boot", on).apply()
 
+    /** Served on the networks chosen alone (else all). */
+    fun networksChosen(context: Context) = prefs(context).getBoolean("networks_chosen", false)
+    fun setNetworksChosen(context: Context, on: Boolean) = prefs(context).edit().putBoolean("networks_chosen", on).apply()
+
+    /** The Wi-Fis chosen, by name (each with a password). */
+    fun networks(context: Context): Set<String> = prefs(context).getStringSet("networks", emptySet())!!.toSet()
+    fun setNetworks(context: Context, names: Set<String>) = prefs(context).edit().putStringSet("networks", names).apply()
+
     /** Running when last known (started, not stopped by the user). */
     fun wasRunning(context: Context) = prefs(context).getBoolean("running", false)
     fun setRunning(context: Context, on: Boolean) = prefs(context).edit().putBoolean("running", on).apply()

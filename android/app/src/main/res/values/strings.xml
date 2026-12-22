@@ -49,4 +49,13 @@
     <string name="start_at_boot">Start when the phone is switched on</string>
     <string name="licenses">Licences</string>
     <string name="close">Close</string>
+    <string name="networks">Networks served</string>
+    <string name="all_networks">All networks</string>
+    <string name="chosen_networks">Chosen Wi-Fi networks</string>
+    <string name="location_needed">Telling the Wi-Fi\'s name in the background takes the location permission “Allow all the time”.</string>
+    <string name="allow">Allow</string>
+    <string name="connected">connected</string>
+    <string name="open_network">This Wi-Fi has no password: it can\'t be chosen (anyone could set up one of the same name).</string>
+    <string name="no_network">No network: Cast Relay won\'t be offered anywhere.</string>
+    <string name="waiting_for_network">Waiting for a network served</string>
 </resources>

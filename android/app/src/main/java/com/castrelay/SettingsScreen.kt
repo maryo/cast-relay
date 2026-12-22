@@ -133,6 +133,7 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
 
                 } else {
                 LanguagePick()
+                Networks()
                 var atBoot by remember { mutableStateOf(AppSettings.startAtBoot(context)) }
                 Switch(stringResource(R.string.start_at_boot), atBoot) { atBoot = it; AppSettings.setStartAtBoot(context, it) }
                 Pick(
@@ -350,5 +351,89 @@ private fun Licenses() {
                 )
             },
         )
+    }
+}
+
+/**
+ * The networks served: all, or the Wi-Fis ticked (by name, each with a
+ * password). Telling the Wi-Fi's name to an app in the background takes
+ * the location permission, all the time: asked when chosen.
+ */
+@Composable
+private fun Networks() {
+    val context = LocalContext.current
+    val running by RelayService.running.collectAsState()
+    var chosen by remember { mutableStateOf(AppSettings.networksChosen(context)) }
+    var names by remember { mutableStateOf(AppSettings.networks(context)) }
+    fun granted(p: String) = context.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    var location by remember { mutableStateOf(granted(android.Manifest.permission.ACCESS_FINE_LOCATION)) }
+    var always by remember { mutableStateOf(granted(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)) }
+    // the background one asked after the other (Android asks them apart)
+    val askAlways = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { always = it }
+    val askLocation = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { r ->
+        location = r[android.Manifest.permission.ACCESS_FINE_LOCATION] == true
+        if (location && !always) askAlways.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
+    fun ask() {
+        if (!location) askLocation.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+        else if (!always) askAlways.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
+    // the Wi-Fi now (its name told while this screen shows)
+    var current by remember { mutableStateOf<String?>(null) }
+    var onWifi by remember { mutableStateOf(false) }
+    DisposableEffect(location) {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val cb = object : android.net.ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+            override fun onCapabilitiesChanged(n: android.net.Network, c: android.net.NetworkCapabilities) {
+                onWifi = true
+                current = RelayService.securedName(c)
+            }
+            override fun onLost(n: android.net.Network) { onWifi = false; current = null }
+        }
+        cm.registerNetworkCallback(android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
+        onDispose { cm.unregisterNetworkCallback(cb) }
+    }
+    fun changed() { if (running) RelayService.restartPending.value = true }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(R.string.networks), style = MaterialTheme.typography.bodyLarge)
+        Choice(stringResource(R.string.all_networks), !chosen) { chosen = false; AppSettings.setNetworksChosen(context, false); changed() }
+        Choice(stringResource(R.string.chosen_networks), chosen) {
+            chosen = true
+            AppSettings.setNetworksChosen(context, true)
+            // the one on now, ticked from the start
+            current?.let { if (names.isEmpty()) { names = setOf(it); AppSettings.setNetworks(context, names) } }
+            changed()
+            ask()
+        }
+        if (chosen) {
+            if (!location || !always) {
+                Row(Modifier.padding(start = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.location_needed), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = { ask() }, Modifier.padding(start = 12.dp)) { Text(stringResource(R.string.allow)) }
+                }
+            }
+            val rows = (names + listOfNotNull(current)).toSortedSet()
+            rows.forEach { name ->
+                Row(Modifier.padding(start = 36.dp).fillMaxWidth().clickable {
+                    names = if (name in names) names - name else names + name
+                    AppSettings.setNetworks(context, names)
+                    changed()
+                }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = name in names, onCheckedChange = null)
+                    Text(if (name == current) "$name (${context.getString(R.string.connected)})" else name, Modifier.padding(start = 8.dp))
+                }
+            }
+            if (onWifi && current == null && location) {
+                Text(stringResource(R.string.open_network), Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            if (names.isEmpty()) {
+                Text(stringResource(R.string.no_network), Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
     }
 }

@@ -27,6 +27,26 @@ import kotlin.concurrent.thread
 class RelayService : Service() {
     companion object {
         val running = MutableStateFlow(false)
+        /** Running, but not on a network served: waiting for one. */
+        val waiting = MutableStateFlow(false)
+
+        /** A Wi-Fi's name when it has a password (WPA, WPA2, WPA3: joined
+         * only knowing it too); null: open, WEP, not told (no location
+         * permission), not a Wi-Fi. */
+        fun securedName(c: android.net.NetworkCapabilities): String? {
+            val w = c.transportInfo as? android.net.wifi.WifiInfo ?: return null
+            val name = w.ssid?.removeSurrounding("\"") ?: return null
+            if (name.isEmpty() || name == "<unknown ssid>") return null
+            if (android.os.Build.VERSION.SDK_INT < 31) return null
+            val open = w.currentSecurityType in setOf(
+                android.net.wifi.WifiInfo.SECURITY_TYPE_OPEN,
+                android.net.wifi.WifiInfo.SECURITY_TYPE_WEP,
+                android.net.wifi.WifiInfo.SECURITY_TYPE_OWE,
+                android.net.wifi.WifiInfo.SECURITY_TYPE_UNKNOWN,
+            )
+            return if (open) null else name
+        }
+
         /** Settings changed while running: the core takes them when restarted. */
         val restartPending = MutableStateFlow(false)
         private val _log = MutableStateFlow("")
@@ -97,11 +117,56 @@ class RelayService : Service() {
     private var wifi: WifiManager.WifiLock? = null
     private var awake: android.os.PowerManager.WakeLock? = null
 
+    // the networks served (AppSettings): the core stopped off them
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private val lock = java.lang.Object()
+    @Volatile private var allowed = true
+    @Volatile private var ending = false
+    private var started = false
+    @Volatile private var stoppedForNetwork = false
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    /** The Wi-Fi now: its name when it has a password (none: open, or no
+     * Wi-Fi), told whenever it changes; served or not by that. */
+    private fun watchNetworks() {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val wifis = mutableMapOf<android.net.Network, String?>()
+        fun decide() {
+            val chosen = AppSettings.networksChosen(this)
+            val now = wifis.values.filterNotNull()
+            val ok = !chosen || now.any { it in AppSettings.networks(this) }
+            if (ok == allowed) return
+            add(if (ok) "on a network served (${now.joinToString()}): starting" else "not on a network served: stopped until one")
+            waiting.value = !ok
+            synchronized(lock) {
+                allowed = ok
+                lock.notifyAll()
+            }
+            if (!ok) process?.let { stoppedForNetwork = true; it.destroy() }
+            getSystemService(NotificationManager::class.java).notify(1, notification())
+        }
+        val cb = object : android.net.ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+            override fun onCapabilitiesChanged(n: android.net.Network, c: android.net.NetworkCapabilities) {
+                synchronized(wifis) { wifis[n] = securedName(c); decide() }
+            }
+            override fun onLost(n: android.net.Network) {
+                synchronized(wifis) { wifis.remove(n); decide() }
+            }
+        }
+        networkCallback = cb
+        cm.registerNetworkCallback(
+            android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
+        // none yet (no Wi-Fi): decided now
+        synchronized(wifis) { decide() }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        if (process != null) return START_STICKY
+        // started already (started again: after an update and by hand, say)
+        if (started) return START_STICKY
+        started = true
         running.value = true
         restartPending.value = false
         logFile = File(filesDir, "cast-relay.log").apply { writeText("") }
@@ -133,22 +198,32 @@ class RelayService : Service() {
             // FFmpeg runs inside the app (see Bridge): the config's name
             // only says so
             Settings.load(this).copy(ffmpeg = "ffmpeg").save(this)
-            val pb = ProcessBuilder(core(this).path, "--config", config(this).path, "receive")
-                .redirectErrorStream(true)
-            pb.environment().apply {
-                put("CAST_RELAY_YTDLP_URL", b.url)
-                put("CAST_RELAY_FFMPEG_URL", b.url)
-                // told apart from another Cast Relay offering the same TV
-                put("CAST_RELAY_HOST_NAME", android.os.Build.MODEL)
-                // the core ends when this app does (see main.rs)
-                put("CAST_RELAY_EXIT_WITH_PARENT", "1")
-                put("TMPDIR", cacheDir.path)
-                put("HOME", filesDir.path)
+            watchNetworks()
+            // the core run while the network is allowed (stopped when not:
+            // started again when it is); ended on its own: the service too
+            while (true) {
+                synchronized(lock) { while (!allowed && !ending) lock.wait() }
+                if (ending) break
+                val pb = ProcessBuilder(core(this).path, "--config", config(this).path, "receive")
+                    .redirectErrorStream(true)
+                pb.environment().apply {
+                    put("CAST_RELAY_YTDLP_URL", b.url)
+                    put("CAST_RELAY_FFMPEG_URL", b.url)
+                    // told apart from another Cast Relay offering the same TV
+                    put("CAST_RELAY_HOST_NAME", android.os.Build.MODEL)
+                    // the core ends when this app does (see main.rs)
+                    put("CAST_RELAY_EXIT_WITH_PARENT", "1")
+                    put("TMPDIR", cacheDir.path)
+                    put("HOME", filesDir.path)
+                }
+                val p = pb.start()
+                process = p
+                p.inputStream.bufferedReader().forEachLine { add(it) }
+                add("stopped (${p.waitFor()})")
+                process = null
+                if (!stoppedForNetwork) break
+                stoppedForNetwork = false
             }
-            val p = pb.start()
-            process = p
-            p.inputStream.bufferedReader().forEachLine { add(it) }
-            add("stopped (${p.waitFor()})")
         } catch (e: Exception) {
             add("error: ${e.message}")
         } finally {
@@ -170,6 +245,10 @@ class RelayService : Service() {
     }
 
     override fun onDestroy() {
+        ending = true
+        synchronized(lock) { lock.notifyAll() }
+        networkCallback?.let { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        waiting.value = false
         process?.destroy()
         process = null
         bridge?.stop()
@@ -186,7 +265,7 @@ class RelayService : Service() {
         return Notification.Builder(this, "relay")
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Cast Relay")
-            .setContentText(getString(R.string.receiving))
+            .setContentText(getString(if (waiting.value) R.string.waiting_for_network else R.string.receiving))
             .setContentIntent(open)
             .setOngoing(true)
             .build()

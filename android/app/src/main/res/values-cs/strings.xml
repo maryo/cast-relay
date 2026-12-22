@@ -49,4 +49,13 @@
     <string name="start_at_boot">Spouštět po zapnutí telefonu</string>
     <string name="licenses">Licence</string>
     <string name="close">Zavřít</string>
+    <string name="networks">Dostupnost v sítích</string>
+    <string name="all_networks">Všechny sítě</string>
+    <string name="chosen_networks">Vybrané sítě Wi-Fi</string>
+    <string name="location_needed">Aby aplikace poznala název Wi-Fi i na pozadí, potřebuje polohu „Povolit vždy“.</string>
+    <string name="allow">Povolit</string>
+    <string name="connected">připojeno</string>
+    <string name="open_network">Tato Wi-Fi nemá heslo: vybrat ji nejde (síť se stejným názvem si může pustit kdokoli).</string>
+    <string name="no_network">Žádná síť: Cast Relay se nikde nenabídne.</string>
+    <string name="waiting_for_network">Čeká na povolenou síť</string>
 </resources>

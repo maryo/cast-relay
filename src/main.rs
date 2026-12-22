@@ -132,10 +132,6 @@ enum Command {
     Receive {
         #[command(flatten)]
         settings: Settings,
-        /// The name phones show; the device's with the quality after it
-        /// when neither this nor the config's name is given.
-        #[arg(short, long)]
-        name: Option<String>,
         /// A video to play at the start (URL or YouTube ID).
         #[arg(long)]
         play: Option<String>,
@@ -349,7 +345,8 @@ fn main() -> anyhow::Result<()> {
             let c = settings.over(load_config(&cli.config)?);
             cast(&agent, &renderer_of(&c)?, &c, &video)?
         }
-        Command::Receive { settings, name, play, at } => {
+        Command::Receive { settings, play, at } => {
+            let one = settings.device.is_some() || play.is_some();
             let c = settings.over(load_config(&cli.config)?);
             // without ffmpeg nothing plays: said at once, not when a video
             // is to (the Android app's runs inside it)
@@ -360,8 +357,13 @@ fn main() -> anyhow::Result<()> {
                 Ok(_) => crate::error!("ffmpeg ({}) fails: videos can't be converted, nothing will play", c.ffmpeg),
                 Err(e) => crate::error!("no ffmpeg ({}): {e}; videos can't be converted, nothing will play (set ffmpeg in the config)", c.ffmpeg),
             }
-            // a service starts with the computer, the TV may be off: it is
-            // looked for until it answers
+            // every device offered, as they come and go
+            if !one {
+                let dir = config::state_path(&config_path(&cli.config)).parent().map(|d| d.to_path_buf()).unwrap_or_else(config::dir);
+                return receiver::run_all(c, dir);
+            }
+            // one device (--device): a service starts with the computer,
+            // the TV may be off: it is looked for until it answers
             let which = renderer_of(&c)?;
             let r = loop {
                 match renderer::find(&agent, &which) {
@@ -373,9 +375,7 @@ fn main() -> anyhow::Result<()> {
                 }
             };
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
-            let name = name
-                .or_else(|| c.name.clone().filter(|n| !n.trim().is_empty()))
-                .unwrap_or_else(|| receiver::default_name(&r.friendly_name));
+            let name = receiver::default_name(&r.friendly_name);
             let opts = receiver::Options {
                 name,
                 play: play.map(|p| (p, at)),

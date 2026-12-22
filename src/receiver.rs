@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::collections::HashMap;
 
 use anyhow::Context;
 use serde_json::{json, Value};
@@ -738,14 +739,62 @@ impl Ctx {
 }
 
 /// Runs the receiver for the renderer until the process ends.
-pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
-    // yt-dlp kept up to date (YouTube changes): now, then daily
+/// yt-dlp kept up to date (YouTube changes): now, then daily.
+fn keep_ytdlp_updated() {
     std::thread::spawn(|| loop {
         if let Err(e) = crate::tools::update_ytdlp() {
             crate::debug!("{e:#}");
         }
         std::thread::sleep(Duration::from_secs(24 * 3600));
     });
+}
+
+/// Receives casts for one device until the program ends.
+pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
+    keep_ytdlp_updated();
+    cache::clean(&cache::root());
+    let _running = start(renderer, opts)?;
+    loop {
+        thread::park();
+    }
+}
+
+/// A receiver started: renamed while it runs.
+pub struct Running {
+    pub uuid: String,
+    dial: Arc<Dial>,
+    session: Arc<Mutex<Session>>,
+    messages: Sender<Message>,
+}
+
+impl Running {
+    pub fn name(&self) -> String {
+        self.dial.name.lock().unwrap().clone()
+    }
+
+    /// Its name in the apps changed: the DIAL description's at once, the
+    /// Lounge screen's by a new session.
+    pub fn rename(&self, name: &str) {
+        if self.name() == name {
+            return;
+        }
+        crate::info!("{} is now {name}", self.name());
+        *self.dial.name.lock().unwrap() = name.to_string();
+        let mut s = self.session.lock().unwrap();
+        s.name = name.to_string();
+        match s.begin() {
+            Ok(ms) => {
+                for m in ms {
+                    let _ = self.messages.send(m);
+                }
+            }
+            Err(e) => crate::error!("lounge: {e:#}"),
+        }
+    }
+}
+
+/// Starts receiving casts for a device, in the background.
+pub fn start(renderer: Renderer, opts: Options) -> anyhow::Result<Running> {
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
     let renderer_ip = renderer.ip().context("the renderer's address")?;
     let local = match dial::local_address(renderer_ip)? {
@@ -755,10 +804,9 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
     let lounge_agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build();
     let (identity, uuid) = load_or_create_identity(&lounge_agent, &opts.state)?;
     let (launch_tx, launch_rx): (Sender<String>, Receiver<String>) = mpsc::channel();
-    let dial = Arc::new(Dial { uuid: uuid.clone(), name: opts.name.clone(), launches: launch_tx });
-    cache::clean(&cache::root());
-    let server = StreamServer::start(opts.config.port, opts.config.ffmpeg.clone(), Some(dial))?;
-    dial::serve_ssdp(local, server.port, uuid)?;
+    let dial = Arc::new(Dial { uuid: uuid.clone(), name: Mutex::new(opts.name.clone()), launches: launch_tx });
+    let server = StreamServer::start(opts.config.port, opts.config.ffmpeg.clone(), Some(dial.clone()))?;
+    dial::serve_ssdp(local, server.port, uuid.clone())?;
     let mut session = Session::new(identity, &opts.name, "Cast Relay");
     let first = session.begin().context("starting the Lounge session")?;
     crate::info!("{} is on the network at http://{local}:{}/dial/device-desc.xml, for {renderer}", opts.name, server.port);
@@ -797,6 +845,7 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
 
     // the channel: messages to a queue, handled in order
     let (msg_tx, msg_rx) = mpsc::channel::<Message>();
+    let messages = msg_tx.clone();
     for m in first {
         let _ = msg_tx.send(m);
     }
@@ -847,13 +896,179 @@ pub fn run(renderer: Renderer, opts: Options) -> anyhow::Result<()> {
         c.poll();
     });
 
-    let mut last = Instant::now();
-    for m in msg_rx {
-        ctx.handle(m);
-        last = Instant::now();
+    thread::spawn(move || {
+        for m in msg_rx {
+            ctx.handle(m);
+        }
+    });
+    Ok(Running { uuid, dial, session, messages })
+}
+
+/// Wakes the device search (a new device announced, the YouTube app
+/// looking for screens).
+pub fn look_again() {
+    let (wanted, wake) = look();
+    *wanted.lock().unwrap() = true;
+    wake.notify_all();
+}
+
+fn look() -> &'static (Mutex<bool>, std::sync::Condvar) {
+    static LOOK: std::sync::OnceLock<(Mutex<bool>, std::sync::Condvar)> = std::sync::OnceLock::new();
+    LOOK.get_or_init(Default::default)
+}
+
+/// Waits for `wait`, or less when the search is woken.
+fn wait_to_look(wait: Duration) {
+    let (wanted, wake) = look();
+    let mut w = wanted.lock().unwrap();
+    if !*w {
+        w = wake.wait_timeout(w, wait).unwrap().0;
     }
-    let _ = last;
-    Ok(())
+    *w = false;
+}
+
+/// This computer's or phone's name (the Android app gives the phone's).
+pub fn host_name() -> String {
+    for k in ["CAST_RELAY_HOST_NAME", "COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.trim().is_empty() {
+                return v.trim().to_string();
+            }
+        }
+    }
+    std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).unwrap_or_else(|| "Cast Relay".into())
+}
+
+/// The name of a device's receiver: "<device> (Cast Relay)", with this
+/// computer's name when another Cast Relay offers the device too.
+pub fn name_for(device: &str, shared: bool, host: &str) -> String {
+    match (device.trim(), shared) {
+        ("", _) => "Cast Relay".into(),
+        (d, false) => format!("{d} (Cast Relay)"),
+        (d, true) => format!("{d} (Cast Relay, {host})"),
+    }
+}
+
+/// The device a receiver's name is for (its name without " (Cast
+/// Relay…)").
+fn device_of(name: &str) -> Option<&str> {
+    name.rfind(" (Cast Relay").map(|i| &name[..i])
+}
+
+/// Other Cast Relays' names on the network (DIAL screens made by Cast
+/// Relay, not these).
+fn other_cast_relays(agent: &ureq::Agent, ours: &[String]) -> Vec<String> {
+    let Ok(locations) = crate::renderer::search_for(dial::SERVICE_TYPE, None, Duration::from_secs(2)) else { return Vec::new() };
+    let tag = |xml: &str, t: &str| -> String {
+        let open = format!("<{t}>");
+        xml.split_once(&open).and_then(|(_, r)| r.split_once(&format!("</{t}>"))).map(|(v, _)| v.trim().to_string()).unwrap_or_default()
+    };
+    let mut names = Vec::new();
+    for l in locations {
+        let Ok(xml) = agent.get(&l).call().and_then(|r| Ok(r.into_string()?)) else { continue };
+        let udn = tag(&xml, "UDN");
+        if tag(&xml, "manufacturer") != "Cast Relay" || ours.iter().any(|u| udn.trim_start_matches("uuid:") == u) {
+            continue;
+        }
+        names.push(quick_xml::escape::unescape(&tag(&xml, "friendlyName")).map(|n| n.into_owned()).unwrap_or_default());
+    }
+    names
+}
+
+/// A device's own state (its screen for YouTube, its DIAL id): beside the
+/// settings, one file a device; the first device takes the state.json of
+/// one-device versions (its pairing kept).
+fn state_for(dir: &std::path::Path, udn: &str, first_choice: &str) -> PathBuf {
+    let id: String = udn.trim_start_matches("uuid:").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let path = dir.join(format!("state-{id}.json"));
+    let old = dir.join("state.json");
+    let mine = first_choice.is_empty() || first_choice.eq_ignore_ascii_case(udn) || first_choice.trim_start_matches("uuid:").eq_ignore_ascii_case(udn.trim_start_matches("uuid:"));
+    if !path.exists() && old.exists() && mine {
+        let _ = std::fs::rename(&old, &path);
+    }
+    path
+}
+
+/// Whether the settings offer the device (devices: none set, all of them).
+fn offered(config: &crate::config::Config, r: &Renderer) -> bool {
+    match &config.devices {
+        None => true,
+        Some(list) => list.iter().any(|d| {
+            let d = d.trim();
+            d.eq_ignore_ascii_case(&r.udn) || d.eq_ignore_ascii_case(r.udn.trim_start_matches("uuid:")) || r.ip().is_some_and(|ip| ip.to_string() == d)
+        }),
+    }
+}
+
+/// Receives casts for every device offered (see offered), each its own
+/// screen in the apps, as they come: looked for at once, when one
+/// announces itself, when the YouTube app looks for screens, and every two
+/// minutes. Named "<device> (Cast Relay)", with this computer's name while
+/// another Cast Relay offers the same device (and some time after: no
+/// back and forth over a short loss of the network).
+pub fn run_all(config: crate::config::Config, state_dir: PathBuf) -> anyhow::Result<()> {
+    keep_ytdlp_updated();
+    cache::clean(&cache::root());
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
+    let host = if config.label.trim().is_empty() { host_name() } else { config.label.trim().to_string() };
+    let mut running: HashMap<String, (Running, String)> = HashMap::new();
+    let mut shared_seen: HashMap<String, Instant> = HashMap::new();
+    let mut port = config.port;
+    let first_choice = config.device.clone();
+    loop {
+        match crate::renderer::search(None, Duration::from_secs(3)) {
+            Ok(locations) => {
+                for l in locations {
+                    let Ok(r) = Renderer::fetch(&agent, &l) else { continue };
+                    if running.contains_key(&r.udn) || !offered(&config, &r) {
+                        continue;
+                    }
+                    let mut c = config.clone();
+                    let device = r.friendly_name.clone();
+                    let udn = r.udn.clone();
+                    let mut started = None;
+                    // a port of its own: the next free one
+                    for p in port..port.saturating_add(50) {
+                        c.port = p;
+                        let opts = Options { name: name_for(&device, false, &host), config: c.clone(), play: None, state: state_for(&state_dir, &udn, &first_choice) };
+                        match start(r.clone(), opts) {
+                            Ok(run) => {
+                                port = p + 1;
+                                started = Some(run);
+                                break;
+                            }
+                            Err(e) if format!("{e:#}").contains("ddress") => continue,
+                            Err(e) => {
+                                crate::error!("{device}: {e:#}");
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(run) = started {
+                        running.insert(udn, (run, device));
+                    }
+                }
+            }
+            Err(e) => crate::error!("looking for devices: {e:#}"),
+        }
+        if running.is_empty() {
+            crate::info!("no device found yet; looking again");
+        }
+        // other Cast Relays offering the same devices: both named apart
+        let ours: Vec<String> = running.values().map(|(r, _)| r.uuid.clone()).collect();
+        for other in other_cast_relays(&agent, &ours) {
+            if let Some(d) = device_of(&other) {
+                shared_seen.insert(d.to_string(), Instant::now());
+            }
+        }
+        for (run, device) in running.values() {
+            let shared = shared_seen.get(device).is_some_and(|t| t.elapsed() < Duration::from_secs(600));
+            run.rename(&name_for(device, shared, &host));
+        }
+        wait_to_look(Duration::from_secs(if running.is_empty() { 30 } else { 120 }));
+        // looked again at most every 15 s, however often woken
+        thread::sleep(Duration::from_secs(15));
+    }
 }
 
 #[cfg(test)]
@@ -868,6 +1083,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn names_told_apart() {
+        assert_eq!(name_for("[TV]Samsung LED55", false, "DESKTOP"), "[TV]Samsung LED55 (Cast Relay)");
+        assert_eq!(name_for("[TV]Samsung LED55", true, "Pixel 8a"), "[TV]Samsung LED55 (Cast Relay, Pixel 8a)");
+        assert_eq!(device_of("[TV]Samsung LED55 (Cast Relay, DESKTOP)"), Some("[TV]Samsung LED55"));
+        assert_eq!(device_of("[TV]Samsung LED55 (Cast Relay)"), Some("[TV]Samsung LED55"));
+        assert_eq!(device_of("Living room"), None);
+    }
 
     #[test]
     fn names() {

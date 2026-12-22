@@ -15,10 +15,6 @@ pub struct Config {
     /// or its description's URL. (A DLNA renderer.)
     #[serde(alias = "renderer")]
     pub device: String,
-    /// The name phones show; when not given (or empty): the renderer's with
-    /// the quality after it ("[TV]Samsung LED55 (Full HD)").
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
     /// The device's resolution, by its height (a 16:9 screen: 1080 is
     /// 1920x1080): the video is fitted in it, its aspect kept, never
     /// enlarged.
@@ -45,6 +41,13 @@ pub struct Config {
     /// language has the video's own: often wrong, with sound notes
     /// ("[music]"). A phone can still choose them.
     pub automatic_subtitles: bool,
+    /// The devices casts are received for, each its own screen in the
+    /// apps: their UDNs (or addresses); not given: every device found.
+    pub devices: Option<Vec<String>>,
+    /// This Cast Relay's label, after "Cast Relay" in a device's name while
+    /// another Cast Relay offers the same device; empty: this computer's
+    /// (or phone's) name.
+    pub label: String,
     /// The stream's container: "mpegts", or "matroska" with all the wanted
     /// subtitles in it, chosen and switched off on the TV's remote
     /// (Samsung TVs show no subtitle files of what is cast to them).
@@ -138,13 +141,14 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             device: String::new(),
-            name: None,
             max_height: 1080,
             source_height: 1440,
             prefer_original_audio: true,
             preferred_audio_languages: Vec::new(),
             preferred_subtitle_languages: Vec::new(),
             automatic_subtitles: false,
+            devices: None,
+            label: String::new(),
             container: "mpegts".into(),
             video_codec: "h264".into(),
             audio_codec: "ac3".into(),

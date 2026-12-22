@@ -91,6 +91,8 @@ class RelayService : Service() {
             pb.environment().apply {
                 put("CAST_RELAY_YTDLP_URL", b.url)
                 put("CAST_RELAY_FFMPEG_URL", b.url)
+                // told apart from another Cast Relay offering the same TV
+                put("CAST_RELAY_HOST_NAME", android.os.Build.MODEL)
                 put("TMPDIR", cacheDir.path)
                 put("HOME", filesDir.path)
             }

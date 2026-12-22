@@ -396,8 +396,6 @@ enum Msg {
     ServiceDone(Result<(), String>),
     Search,
     Devices(Vec<Device>),
-    Device(Option<usize>),
-    Name(String),
     MaxHeight(Option<usize>),
     SourceHeight(Option<usize>),
     OriginalAudio(bool),
@@ -417,6 +415,7 @@ enum Msg {
     AudioCodec(Option<usize>),
     VideoEncoder(Option<usize>),
     MaxRate(Option<usize>),
+    Label(String),
     BurnIn(bool),
     VolumeControl(bool),
     Port(String),
@@ -445,6 +444,9 @@ enum Msg {
     /// The networks the computer is on: routers, names.
     Networks(Vec<(String, String)>),
     NetworkMode(Option<usize>),
+    DevicesMode(Option<usize>),
+    AddDevice(String),
+    RemoveDevice(String),
     AddNetwork(String, String),
     RemoveNetwork(String),
     FirewallOpen,
@@ -565,9 +567,6 @@ impl MainWindow {
         c.preferred_audio_languages = self.audio_languages.clone();
         c.preferred_subtitle_languages = self.subtitle_languages.clone();
         c.port = self.port.trim().parse().ok().filter(|p| *p > 0)?;
-        if c.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
-            c.name = None;
-        }
         Some(c)
     }
 
@@ -633,27 +632,6 @@ impl MainWindow {
             found.sort_by(|a, b| a.label.cmp(&b.label));
             Msg::Devices(found)
         }));
-    }
-
-    /// The devices to pick from: those found, and the set one when it isn't
-    /// among them (off, or named otherwise than by its address).
-    fn device_items(&self) -> (Vec<String>, Option<usize>) {
-        let mut items: Vec<String> = self.devices.iter().map(|d| d.label.clone()).collect();
-        let current = self.config.device.trim();
-        let mut selected = self.devices.iter().position(|d| d.ip == current || d.udn.eq_ignore_ascii_case(current));
-        // the one set, not found (yet): said so, not by its UDN
-        if selected.is_none() && !current.is_empty() {
-            let shown = if self.search_task.is_some() && self.devices.is_empty() {
-                tr("Hledám zařízení…", "Looking for the device…").to_string()
-            } else if current.starts_with("uuid:") {
-                tr("Nastavené zařízení nebylo nalezeno", "The device set wasn't found").to_string()
-            } else {
-                format!("{current} ({})", tr("nenalezeno", "not found"))
-            };
-            items.insert(0, shown);
-            selected = Some(0);
-        }
-        (items, selected)
     }
 }
 
@@ -816,6 +794,24 @@ impl Component for MainWindow {
                 }
             }
             Msg::Networks(n) => self.networks = Some(n),
+            Msg::DevicesMode(Some(0)) => self.config.devices = None,
+            Msg::DevicesMode(Some(_)) => {
+                if self.config.devices.is_none() {
+                    self.config.devices = Some(Vec::new());
+                }
+            }
+            Msg::DevicesMode(None) => {}
+            Msg::AddDevice(udn) => {
+                let list = self.config.devices.get_or_insert_with(Vec::new);
+                if !list.iter().any(|d| d.eq_ignore_ascii_case(&udn)) {
+                    list.push(udn);
+                }
+            }
+            Msg::RemoveDevice(udn) => {
+                if let Some(list) = self.config.devices.as_mut() {
+                    list.retain(|d| !d.eq_ignore_ascii_case(&udn));
+                }
+            }
             Msg::NetworkMode(Some(0)) => self.config.allowed_networks = None,
             Msg::NetworkMode(Some(_)) => {
                 // none ticked: the window says it serves nowhere then
@@ -835,16 +831,6 @@ impl Component for MainWindow {
                     list.retain(|n| n.router != router);
                 }
             }
-            Msg::Device(Some(i)) => {
-                let (items, _) = self.device_items();
-                if let Some(label) = items.get(i) {
-                    if let Some(d) = self.devices.iter().find(|d| &d.label == label) {
-                        self.config.device = if d.udn.is_empty() { d.ip.clone() } else { d.udn.clone() };
-                    }
-                }
-            }
-            Msg::Device(None) => {}
-            Msg::Name(n) => self.config.name = Some(n),
             Msg::MaxHeight(i) => {
                 if let Some(h) = i.and_then(|i| HEIGHTS.get(i)) {
                     self.config.max_height = *h;
@@ -944,6 +930,7 @@ impl Component for MainWindow {
                     self.config.video_encoder = id;
                 }
             }
+            Msg::Label(l) => self.config.label = l.trim().to_string(),
             Msg::MaxRate(i) => {
                 if let Some(r) = i.and_then(|i| MAX_RATES.get(i)) {
                     self.config.max_rate_mbps = *r;
@@ -1667,6 +1654,52 @@ impl MainWindow {
 
     /// The networks known (those allowed, the ones the computer is on), each
     /// ticked when allowed.
+    /// The devices to tick (chosen devices): those found, those chosen
+    /// not found now; a ring while looking.
+    fn devices_list(&self, context: &ViewContext<Self>, searching: bool) -> View {
+        let Some(list) = &self.config.devices else { return Border::new().into() };
+        let mut rows: Vec<(String, String)> = self.devices.iter().map(|d| (d.udn.clone(), d.label.clone())).collect();
+        for udn in list {
+            if !rows.iter().any(|r| r.0.eq_ignore_ascii_case(udn)) {
+                rows.push((udn.clone(), format!("{udn} ({})", tr("nenalezeno", "not found"))));
+            }
+        }
+        let mut children: Vec<View> = rows
+            .into_iter()
+            .map(|(udn, label)| -> View {
+                let ticked = list.iter().any(|d| d.eq_ignore_ascii_case(&udn));
+                let u = udn.clone();
+                CheckBox::new()
+                    .is_checked(ticked)
+                    .content(checkbox_text(&label))
+                    .on_is_checked_changed(context.callback(move |v: Option<bool>| {
+                        if v.unwrap_or(false) { Msg::AddDevice(u.clone()) } else { Msg::RemoveDevice(u.clone()) }
+                    }))
+                    .into()
+            })
+            .collect();
+        if searching {
+            children.push(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        ProgressRing::new().is_active(true).width(16.0).height(16.0),
+                        TextBlock::new().text(tr("Hledám zařízení…", "Looking for devices…")).opacity(0.6),
+                    ))
+                    .into(),
+            );
+        } else if list.is_empty() {
+            children.push(
+                TextBlock::new()
+                    .text(tr("Žádné zařízení: Cast Relay se v aplikacích neukáže.", "No device: Cast Relay won't show in the apps."))
+                    .foreground(ThemeBrush::SystemCritical)
+                    .into(),
+            );
+        }
+        StackPanel::new().spacing(2.0).children(children).into()
+    }
+
     fn networks_list(&self, context: &ViewContext<Self>) -> Grid {
         let Some(list) = &self.config.allowed_networks else { return Grid::new().grid_column(1) };
         let here = self.networks.clone().unwrap_or_default();
@@ -1816,7 +1849,6 @@ impl MainWindow {
                 .margin(Thickness::new(0.0, down, 0.0, 0.0))
                 .into()
         };
-        let (device_items, device_selected) = self.device_items();
         // the device's screen, and the quality downloaded (YouTube's names)
         let max_items: Vec<String> = HEIGHTS
             .iter()
@@ -1835,63 +1867,53 @@ impl MainWindow {
         let src_sel = HEIGHTS.iter().position(|x| *x == self.config.source_height);
         let searching = self.search_task.is_some();
         let rows: Vec<View> = vec![
-            heading(tr("Zařízení", "Device"), 0),
-            Grid::new()
+            heading_top(tr("Zařízení", "Devices"), 0, 7.0),
+            // all devices found, or those ticked: as the networks served
+            StackPanel::new()
                 .grid_row(0)
                 .grid_column(1)
-                .columns([GridLength::STAR, GridLength::Auto])
-                .column_spacing(8.0)
-                .children((
-                    // looking: the box as it was, a ring in place of its arrow
-                    {
-                    let picker: View = if searching {
-                        let (items, sel) = self.device_items();
-                        let shown = sel.and_then(|i| items.get(i).cloned()).unwrap_or_else(|| tr("Hledám zařízení…", "Looking for devices…").to_string());
-                        busy_box(shown)
-                    } else {
-                    ComboBox::new()
-                        .horizontal_alignment(HorizontalAlignment::Stretch)
-                        .items_source(device_items)
-                        .selected_index(device_selected)
-                        .placeholder_text(if searching { tr("Hledám zařízení…", "Looking for devices…") } else { tr("Žádné nenalezeno", "None found") })
-                        .on_selection_changed(context.callback(Msg::Device))
-                        .tip(wrap(
-                            tr(
-                                "Zařízení (DLNA přehrávač, třeba televize), na kterém se videa přehrávají. Musí být zapnuté, aby se našlo.",
-                                "The device (a DLNA renderer, a TV for example) videos play on. It must be on to be found.",
-                            ),
-                            50,
+                .spacing(6.0)
+                .children(vec![
+                    Grid::new()
+                        .columns([GridLength::STAR, GridLength::Auto])
+                        .children((
+                            StackPanel::new()
+                                .orientation(Orientation::Horizontal)
+                                .spacing(16.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .children((
+                                    RadioButton::new()
+                                        .group_name("devices")
+                                        .content(tr("Všechna zařízení", "All devices"))
+                                        .is_checked(self.config.devices.is_none())
+                                        .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::DevicesMode(Some(0)) } else { Msg::DevicesMode(None) }))
+                                        .tip(wrap(
+                                            tr(
+                                                "Každé zařízení (DLNA přehrávač, třeba televize) v síti se v aplikacích ukáže jako „<zařízení> (Cast Relay)“, i to, které se zapne později.",
+                                                "Every device (a DLNA renderer, a TV say) on the network shows in the apps as “<device> (Cast Relay)”, one switched on later too.",
+                                            ),
+                                            50,
+                                        )),
+                                    RadioButton::new()
+                                        .group_name("devices")
+                                        .content(tr("Vybraná zařízení", "Chosen devices"))
+                                        .is_checked(self.config.devices.is_some())
+                                        .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::DevicesMode(Some(1)) } else { Msg::DevicesMode(None) })),
+                                )),
+                            Button::new()
+                                .grid_column(1)
+                                .min_width(RIGHT_BUTTON)
+                                .content(tr("Hledat znovu", "Look again"))
+                                .is_enabled(!searching)
+                                .on_click(context.callback(|()| Msg::Search)),
                         ))
-                        .into()
-                    };
-                    picker
-                    },
-                    Button::new()
-                        .grid_column(1)
-                        .min_width(RIGHT_BUTTON)
-                        .content(tr("Hledat znovu", "Look again"))
-                        .is_enabled(!searching)
-                        .on_click(context.callback(|()| Msg::Search)),
-                ))
+                        .into(),
+                    self.devices_list(context, searching),
+                ])
                 .into(),
-            heading(tr("Název v aplikacích", "Name in apps"), 1),
-            TextBox::new()
-                .grid_row(1)
-                .grid_column(1)
-                .text(self.config.name.clone().unwrap_or_default())
-                .placeholder_text(tr("Podle zařízení, např. [TV]Samsung LED55 (Cast Relay)", "The device's, e.g. [TV]Samsung LED55 (Cast Relay)"))
-                .on_text_changed(context.callback(|t: Rc<str>| Msg::Name(t.to_string())))
-                .tip(wrap(
-                    tr(
-                        "Jak se Cast Relay ukáže v nabídce zařízení, na která jde video poslat (třeba v aplikaci YouTube). Prázdné: název zařízení a za ním (Cast Relay).",
-                        "How Cast Relay shows among the devices a video can be sent to (in the YouTube app, for example). Empty: the device's name, (Cast Relay) after it.",
-                    ),
-                    50,
-                ))
-                .into(),
-            heading(tr("Rozlišení zařízení", "Device resolution"), 2),
+            heading(tr("Rozlišení zařízení", "Device resolution"), 1),
             ComboBox::new()
-                .grid_row(2)
+                .grid_row(1)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1903,9 +1925,9 @@ impl MainWindow {
                     "The device screen's resolution: at most what the device plays. A larger video is scaled down to fit it, its aspect kept (a wide film by its width, an upright video by its height); a smaller one is sent as it is, not enlarged.",
                 ), 50))
                 .into(),
-            heading(tr("Nejvyšší stahovaná kvalita", "Highest quality downloaded"), 3),
+            heading(tr("Nejvyšší stahovaná kvalita", "Highest quality downloaded"), 2),
             ComboBox::new()
-                .grid_row(3)
+                .grid_row(2)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -1921,7 +1943,7 @@ impl MainWindow {
                 ))
                 .into(),
             CheckBox::new()
-                .grid_row(4)
+                .grid_row(3)
                 .grid_column(1)
                 // no more tracks: nothing else to put first, the original plays
                 .is_enabled(!self.audio_languages.is_empty())
@@ -1936,9 +1958,9 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading_top(tr("Další zvukové stopy", "More audio tracks"), 5, 7.0),
+            heading_top(tr("Další zvukové stopy", "More audio tracks"), 4, 7.0),
             Border::new()
-                .grid_row(5)
+                .grid_row(4)
                 .grid_column(1)
                 .content(self.language_picker(Which::Audio, context))
                 .tip(wrap(
@@ -1949,9 +1971,9 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading_top(tr("Titulky", "Subtitles"), 6, 7.0),
+            heading_top(tr("Titulky", "Subtitles"), 5, 7.0),
             Border::new()
-                .grid_row(6)
+                .grid_row(5)
                 .grid_column(1)
                 .content(self.language_picker(Which::Subtitles, context))
                 .tip(wrap(
@@ -1966,7 +1988,7 @@ impl MainWindow {
             // check boxes (a row apart they looked further than the fields:
             // a box is smaller than its row)
             StackPanel::new()
-                .grid_row(7)
+                .grid_row(6)
                 .grid_column(1)
                 .children(vec![
                     CheckBox::new()
@@ -1995,9 +2017,9 @@ impl MainWindow {
                         .into(),
                 ])
                 .into(),
-            heading(tr("Formát", "Format"), 8),
+            heading(tr("Formát", "Format"), 7),
             ComboBox::new()
-                .grid_row(8)
+                .grid_row(7)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -2015,9 +2037,9 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Kodek obrazu", "Picture codec"), 9),
+            heading(tr("Kodek obrazu", "Picture codec"), 8),
             ComboBox::new()
-                .grid_row(9)
+                .grid_row(8)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -2032,9 +2054,9 @@ impl MainWindow {
                     50,
                 ))
                 .into(),
-            heading(tr("Kodek zvuku", "Sound codec"), 10),
+            heading(tr("Kodek zvuku", "Sound codec"), 9),
             ComboBox::new()
-                .grid_row(10)
+                .grid_row(9)
                 .grid_column(1)
                 .width(SHORT_CHOICE)
                 .horizontal_alignment(HorizontalAlignment::Left)
@@ -2050,7 +2072,7 @@ impl MainWindow {
                 ))
                 .into(),
             CheckBox::new()
-                .grid_row(11)
+                .grid_row(10)
                 .grid_column(1)
                 .is_checked(self.config.volume_control)
                 .content(checkbox_text(tr("Ovládat hlasitost zařízení z aplikací", "Control the device's volume from the apps")))
@@ -2196,6 +2218,23 @@ impl MainWindow {
                     tr(
                         "Kolik dat se posílá do zařízení. Automaticky: podle videa (Full HD zhruba 10 Mbit/s, HEVC méně). Strop pro slabší Wi-Fi, za cenu horšího obrazu.",
                         "How much data goes to the device. Automatic: as the video needs (Full HD about 10 Mbit/s, HEVC less). A limit for a weak Wi-Fi, at the cost of the picture.",
+                    ),
+                    50,
+                ))
+                .into(),
+            heading(tr("Název", "Name"), 8),
+            TextBox::new()
+                .grid_row(8)
+                .grid_column(1)
+                .width(SHORT_CHOICE)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .text(self.config.label.clone())
+                .placeholder_text(format!("{} {}", tr("Podle počítače:", "The computer's:"), crate::receiver::host_name()))
+                .on_text_changed(context.callback(|t: Rc<str>| Msg::Label(t.to_string())))
+                .tip(wrap(
+                    tr(
+                        "Přidá se k názvu v aplikacích, jen když stejné zařízení nabízí i jiný Cast Relay, například „[TV]Samsung LED55 (Cast Relay, DESKTOP)“.",
+                        "Added to the name in the apps only while another Cast Relay offers the same device, e.g. “[TV]Samsung LED55 (Cast Relay, DESKTOP)”.",
                     ),
                     50,
                 ))

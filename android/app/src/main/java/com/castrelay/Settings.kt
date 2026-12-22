@@ -5,14 +5,12 @@ import org.json.JSONObject
 
 /**
  * What the app sets in the core's config.json (the rest the core's
- * defaults, kept as they are): the device, the name in apps, FFmpeg.
+ * defaults, kept as they are): FFmpeg, and a phone's defaults.
  */
-data class Settings(val device: String = "", val name: String = "", val ffmpeg: String = "") {
+data class Settings(val ffmpeg: String = "") {
     fun save(context: Context) {
         val file = RelayService.config(context)
         val json = if (file.exists()) JSONObject(file.readText()) else JSONObject()
-        json.put("device", device)
-        json.put("name", name)
         // a phone's processor: what plays smoothly (until its own encoder
         // is used): H.264 sources up to Full HD, x264's quicker preset
         if (!json.has("source_height")) json.put("source_height", 1080)
@@ -29,7 +27,7 @@ data class Settings(val device: String = "", val name: String = "", val ffmpeg: 
             val file = RelayService.config(context)
             if (!file.exists()) return Settings()
             val json = JSONObject(file.readText())
-            return Settings(json.optString("device"), json.optString("name"), json.optString("ffmpeg"))
+            return Settings(json.optString("ffmpeg"))
         }
     }
 }

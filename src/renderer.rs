@@ -223,8 +223,13 @@ fn ssdp_location(response: &str) -> Option<String> {
 /// The descriptions' locations of the renderers answering a search within
 /// `wait`; at `to` (a renderer's address), or by multicast when none.
 pub fn search(to: Option<IpAddr>, wait: Duration) -> anyhow::Result<BTreeSet<String>> {
+    search_for(MEDIA_RENDERER, to, wait)
+}
+
+/// The descriptions' locations of what answers a search for `st`.
+pub fn search_for(st: &str, to: Option<IpAddr>, wait: Duration) -> anyhow::Result<BTreeSet<String>> {
     let msg = format!(
-        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: {}\r\nST: {MEDIA_RENDERER}\r\n\r\n",
+        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: {}\r\nST: {st}\r\n\r\n",
         wait.as_secs().max(1)
     );
     // to an address: from any; to all: from every interface's address (the

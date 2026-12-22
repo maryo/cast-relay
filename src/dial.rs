@@ -22,7 +22,9 @@ const SERVER: &str = "Windows/10.0 UPnP/1.1 cast-relay/0.1";
 /// The DIAL screen.
 pub struct Dial {
     pub uuid: String,
-    pub name: String,
+    /// Its name in the apps (changed when another Cast Relay offers the
+    /// same device, see receiver::run_all).
+    pub name: std::sync::Mutex<String>,
     /// Pairing codes of phones launching the YouTube app.
     pub launches: Sender<String>,
 }
@@ -109,7 +111,8 @@ impl Dial {
         crate::debug!("dial: {remote} {} {path}", req.method());
         let _ = match (req.method().clone(), path.as_str()) {
             (Method::Get, "/dial/device-desc.xml") => {
-                let r = xml(device_description(&base, &self.uuid, &self.name))
+                let name = self.name.lock().unwrap().clone();
+                let r = xml(device_description(&base, &self.uuid, &name))
                     .with_header(header("Application-URL", &format!("{base}/apps")));
                 req.respond(r)
             }
@@ -205,7 +208,16 @@ pub fn serve_ssdp(local: Ipv4Addr, port: u16, uuid: String) -> anyhow::Result<()
                 continue;
             }
             let msg = String::from_utf8_lossy(&buf[..n]);
+            // a device announcing itself: perhaps a new one to offer
+            if msg.starts_with("NOTIFY") && msg.contains("MediaRenderer") && msg.contains("ssdp:alive") {
+                crate::receiver::look_again();
+            }
             let Some(st) = search_target(&msg) else { continue };
+            // the YouTube app looking for screens (its cast button): the
+            // devices looked for too
+            if st.starts_with("urn:dial") || st == "ssdp:all" {
+                crate::receiver::look_again();
+            }
             let sts: Vec<String> = if st == "ssdp:all" {
                 vec![DEVICE_TYPE.into(), SERVICE_TYPE.into()]
             } else if answers(&st, &uuid) {

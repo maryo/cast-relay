@@ -375,7 +375,7 @@ fn main() -> anyhow::Result<()> {
                 }
             };
             let at = time::parse_hms(&at).context("--at: H:MM:SS, MM:SS or seconds")?.as_secs_f64();
-            let name = receiver::default_name(&r.friendly_name);
+            let name = receiver::name_for(&r.friendly_name, &receiver::label(&c));
             let opts = receiver::Options {
                 name,
                 play: play.map(|p| (p, at)),

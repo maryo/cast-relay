@@ -1889,8 +1889,8 @@ impl MainWindow {
                                         .on_checked(context.callback(|v: Option<bool>| if v == Some(true) { Msg::DevicesMode(Some(0)) } else { Msg::DevicesMode(None) }))
                                         .tip(wrap(
                                             tr(
-                                                "Každé zařízení (DLNA přehrávač, třeba televize) v síti se v aplikacích ukáže jako „<zařízení> (Cast Relay)“, i to, které se zapne později.",
-                                                "Every device (a DLNA renderer, a TV say) on the network shows in the apps as “<device> (Cast Relay)”, one switched on later too.",
+                                                "Každé zařízení (DLNA přehrávač, třeba televize) v síti se v aplikacích ukáže jako „<zařízení> via <název>“, i to, které se zapne později.",
+                                                "Every device (a DLNA renderer, a TV say) on the network shows in the apps as “<device> via <name>”, one switched on later too.",
                                             ),
                                             50,
                                         )),
@@ -2233,8 +2233,8 @@ impl MainWindow {
                 .on_text_changed(context.callback(|t: Rc<str>| Msg::Label(t.to_string())))
                 .tip(wrap(
                     tr(
-                        "Přidá se k názvu v aplikacích, jen když stejné zařízení nabízí i jiný Cast Relay, například „[TV]Samsung LED55 (Cast Relay, DESKTOP)“.",
-                        "Added to the name in the apps only while another Cast Relay offers the same device, e.g. “[TV]Samsung LED55 (Cast Relay, DESKTOP)”.",
+                        "Jak se zařízení jmenují v aplikacích: „[TV]Samsung LED55 via DESKTOP“. Rozliší stejné zařízení nabízené z jiného počítače nebo telefonu.",
+                        "How the devices are named in the apps: “[TV]Samsung LED55 via DESKTOP”. Tells the same device offered from another computer or phone apart.",
                     ),
                     50,
                 ))

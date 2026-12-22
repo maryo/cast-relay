@@ -44,9 +44,9 @@ pub struct Config {
     /// The devices casts are received for, each its own screen in the
     /// apps: their UDNs (or addresses); not given: every device found.
     pub devices: Option<Vec<String>>,
-    /// This Cast Relay's label, after "Cast Relay" in a device's name while
-    /// another Cast Relay offers the same device; empty: this computer's
-    /// (or phone's) name.
+    /// This Cast Relay's name, after "via" in the devices' names in the
+    /// apps ("[TV]Samsung LED55 via DESKTOP"); empty: this computer's (or
+    /// phone's) name.
     pub label: String,
     /// The stream's container: "mpegts", or "matroska" with all the wanted
     /// subtitles in it, chosen and switched off on the TV's remote

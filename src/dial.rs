@@ -22,9 +22,8 @@ const SERVER: &str = "Windows/10.0 UPnP/1.1 cast-relay/0.1";
 /// The DIAL screen.
 pub struct Dial {
     pub uuid: String,
-    /// Its name in the apps (changed when another Cast Relay offers the
-    /// same device, see receiver::run_all).
-    pub name: std::sync::Mutex<String>,
+    /// Its name in the apps.
+    pub name: String,
     /// Pairing codes of phones launching the YouTube app.
     pub launches: Sender<String>,
 }
@@ -111,8 +110,7 @@ impl Dial {
         crate::debug!("dial: {remote} {} {path}", req.method());
         let _ = match (req.method().clone(), path.as_str()) {
             (Method::Get, "/dial/device-desc.xml") => {
-                let name = self.name.lock().unwrap().clone();
-                let r = xml(device_description(&base, &self.uuid, &name))
+                let r = xml(device_description(&base, &self.uuid, &self.name))
                     .with_header(header("Application-URL", &format!("{base}/apps")));
                 req.respond(r)
             }

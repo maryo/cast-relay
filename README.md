@@ -3,7 +3,8 @@
 Cast YouTube to a TV in full quality, when its own YouTube app won't:
 Cast Relay shows up in the YouTube app as a screen to cast to, and plays
 what is cast on a DLNA TV on the same network, converted to what the TV
-plays (H.264, AC-3).
+plays (H.264 or HEVC, AC-3 or AAC). It runs on a Windows computer, or on
+an Android phone itself.
 
 ## Why
 

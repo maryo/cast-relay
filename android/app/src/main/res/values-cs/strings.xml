@@ -10,7 +10,7 @@
     <string name="receiving">Videa se přehrávají na zařízení</string>
     <string name="settings">Nastavení</string>
     <string name="back">Zpět</string>
-    <string name="restart_to_apply">Aby se změny projevily, restartujte Cast Relay.</string>
+    <string name="restart_to_apply">Změny se projeví po restartu.</string>
     <string name="restart">Restartovat</string>
     <string name="playing">Přehrávání</string>
     <string name="devices">Zařízení</string>
@@ -52,17 +52,18 @@
     <string name="networks">Dostupnost v sítích</string>
     <string name="all_networks">Všechny sítě</string>
     <string name="chosen_networks">Vybrané sítě Wi-Fi</string>
-    <string name="location_needed">Aby aplikace poznala název Wi-Fi i na pozadí, potřebuje polohu „Povolit vždy“.</string>
+    <string name="location_needed">Potřebuje polohu „Povolit vždy“.</string>
     <string name="allow">Povolit</string>
     <string name="connected">připojeno</string>
-    <string name="open_network">Tato Wi-Fi nemá heslo: pozná se podle adresy vysílače, kterou vidí kdokoli poblíž. Slabší než heslo, ale lepší než nic.</string>
-    <string name="no_network">Žádná síť: Cast Relay se nikde nenabídne.</string>
+    <string name="open_network">Bez hesla: pozná se jen podle adresy vysílače.</string>
+    <string name="no_network">Žádná síť: nenabídne se nikde.</string>
     <string name="waiting_for_network">Čeká na povolenou síť</string>
     <string name="open_wifi">bez hesla</string>
     <string name="local_network_needed">Cast Relay nevidí místní síť.</string>
     <string name="notifications_needed">Oznámení jsou vypnutá.</string>
     <string name="why_location_title">Proč poloha</string>
-    <string name="why_location">Aby Cast Relay sdílel jen na vybraných Wi-Fi, potřebuje znát název Wi-Fi, ke které je telefon připojený. Android ho počítá za vaši polohu (podle názvů Wi-Fi jde poznat, kde jste), a proto ho dá jen s oprávněním k poloze, a protože Cast Relay běží na pozadí, napořád:\n\n1. Zvolte „Přesná“ a „Při používání aplikace“.\n2. V nastavení, které se pak otevře, zvolte „Povolit vždy“.\n\nCast Relay čte jen název Wi-Fi: nezjišťuje, kde jste, nic neukládá ani nikam neposílá.</string>
+    <string name="why_location">Android prozradí název Wi-Fi jen aplikaci s oprávněním k poloze. Cast Relay z ní čte jen název sítě.\n\n1. Zvolte „Přesná“ a „Při používání aplikace“.\n2. Pak „Povolit vždy“.</string>
     <string name="go_on">Pokračovat</string>
     <string name="local_network_log">Cast Relay nevidí místní síť (televizi, aplikaci YouTube): povolte mu „Zařízení v okolí“.</string>
+    <string name="use_cast_relay">Používat Cast Relay</string>
 </resources>

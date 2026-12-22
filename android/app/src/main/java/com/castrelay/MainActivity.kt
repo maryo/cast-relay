@@ -70,33 +70,41 @@ fun Screen() {
     val restartPending by RelayService.restartPending.collectAsState()
     val settings = remember { Settings.load(context) }
 
+    val waiting by RelayService.waiting.collectAsState()
     // as on Windows: the settings first, the log in its own tab
     var tab by rememberSaveable { mutableStateOf(0) }
-    Scaffold(topBar = { TopAppBar(title = { Text("Cast Relay") }) }) { padding ->
+    // settings changed while running: a restart offered at the bottom
+    val snackbar = remember { SnackbarHostState() }
+    val restartText = stringResource(R.string.restart_to_apply)
+    val restartAction = stringResource(R.string.restart)
+    LaunchedEffect(running && restartPending) {
+        if (running && restartPending) {
+            if (snackbar.showSnackbar(restartText, restartAction, duration = SnackbarDuration.Indefinite) == SnackbarResult.ActionPerformed) {
+                RelayService.restart(context)
+            }
+        } else {
+            snackbar.currentSnackbarData?.dismiss()
+        }
+    }
+    Scaffold(topBar = { TopAppBar(title = { Text("Cast Relay") }) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            // two strips as on Windows: the state, and a restart offered
-            // after settings changed while running; buttons alike in width
-            val wide = Modifier.padding(start = 16.dp).widthIn(min = 132.dp)
-            Strip {
-                Text(
-                    stringResource(if (running) R.string.running else R.string.stopped),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (running) {
-                    FilledTonalButton(onClick = { RelayService.stop(context) }, wide) { Text(stringResource(R.string.stop)) }
-                } else {
-                    Button(onClick = { settings.save(context); RelayService.start(context) }, wide) { Text(stringResource(R.string.start)) }
+            // on or off: the main switch, as Android's settings have it
+            val toggle = { if (running) RelayService.stop(context) else { settings.save(context); RelayService.start(context) } }
+            Surface(
+                onClick = toggle,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                color = if (running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.use_cast_relay), style = MaterialTheme.typography.titleMedium)
+                        if (running && waiting) Text(stringResource(R.string.waiting_for_network), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(checked = running, onCheckedChange = { toggle() })
                 }
             }
-            PermissionStrips(wide)
-            if (running && restartPending) {
-                Strip(Modifier.padding(top = 8.dp)) {
-                    Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                    FilledTonalButton(onClick = { RelayService.restart(context) }, wide) { Text(stringResource(R.string.restart)) }
-                }
-            }
+            PermissionStrips(Modifier.padding(start = 16.dp))
             PrimaryTabRow(selectedTabIndex = tab, Modifier.padding(top = 8.dp)) {
                 listOf(R.string.playing, R.string.advanced, R.string.log).forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(stringResource(title)) })

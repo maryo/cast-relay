@@ -10,7 +10,7 @@
     <string name="receiving">Casts are played on the device</string>
     <string name="settings">Settings</string>
     <string name="back">Back</string>
-    <string name="restart_to_apply">Restart Cast Relay for the changes to apply.</string>
+    <string name="restart_to_apply">Changes apply after a restart.</string>
     <string name="restart">Restart</string>
     <string name="playing">Playing</string>
     <string name="devices">Devices</string>
@@ -52,17 +52,18 @@
     <string name="networks">Networks served</string>
     <string name="all_networks">All networks</string>
     <string name="chosen_networks">Chosen Wi-Fi networks</string>
-    <string name="location_needed">Telling the Wi-Fi\'s name in the background takes the location permission “Allow all the time”.</string>
+    <string name="location_needed">Needs the location “Allow all the time”.</string>
     <string name="allow">Allow</string>
     <string name="connected">connected</string>
-    <string name="open_network">This Wi-Fi has no password: told by its access point\'s address, which anyone near can see. Weaker than a password, better than nothing.</string>
-    <string name="no_network">No network: Cast Relay won\'t be offered anywhere.</string>
+    <string name="open_network">No password: told only by the access point\'s address.</string>
+    <string name="no_network">No network: offered nowhere.</string>
     <string name="waiting_for_network">Waiting for a network served</string>
     <string name="open_wifi">without a password</string>
     <string name="local_network_needed">Cast Relay can\'t see the local network.</string>
     <string name="notifications_needed">Notifications are off.</string>
     <string name="why_location_title">Why the location</string>
-    <string name="why_location">To serve only on the Wi-Fis chosen, Cast Relay needs to know the name of the Wi-Fi the phone is on. Android counts it as your location (Wi-Fi names tell where you are), so it gives it only with the location permission, and as Cast Relay runs in the background, always:\n\n1. Choose “Precise” and “While using the app”.\n2. In the settings that open next, choose “Allow all the time”.\n\nCast Relay reads the Wi-Fi\'s name alone: it doesn\'t find out where you are, keep anything, or send it anywhere.</string>
+    <string name="why_location">Android tells an app the Wi-Fi\'s name only with the location permission. Cast Relay reads the name alone.\n\n1. Choose “Precise” and “While using the app”.\n2. Then “Allow all the time”.</string>
     <string name="go_on">Continue</string>
     <string name="local_network_log">Cast Relay can\'t see the local network (the TV, the YouTube app): allow it “Nearby devices”.</string>
+    <string name="use_cast_relay">Use Cast Relay</string>
 </resources>

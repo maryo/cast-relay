@@ -279,7 +279,12 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
                     )
                 }
             }
-            AssistChip(modifier = Modifier.height(44.dp), onClick = { adding = true }, label = { Text(stringResource(R.string.add_language)) }, leadingIcon = { Icon(Icons.Default.Add, null) })
+            // a button, not a chip: it does something
+            FilledTonalButton(onClick = { adding = true }, Modifier.height(44.dp), contentPadding = PaddingValues(start = 12.dp, end = 16.dp)) {
+                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.add_language))
+            }
         }
     }
     if (adding) {

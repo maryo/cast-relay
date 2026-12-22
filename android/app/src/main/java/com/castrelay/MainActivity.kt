@@ -96,7 +96,7 @@ fun Screen() {
                 color = if (running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
             ) {
-                Row(Modifier.padding(horizontal = 24.dp, vertical = 18.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.use_cast_relay), style = MaterialTheme.typography.titleMedium)
                         if (running && waiting) Text(stringResource(R.string.waiting_for_network), style = MaterialTheme.typography.bodyMedium)
@@ -107,7 +107,7 @@ fun Screen() {
             PermissionStrips(Modifier.padding(start = 16.dp))
             PrimaryTabRow(selectedTabIndex = tab, Modifier.padding(top = 8.dp)) {
                 listOf(R.string.playing, R.string.advanced, R.string.log).forEachIndexed { i, title ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(stringResource(title)) })
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(stringResource(title), style = MaterialTheme.typography.bodyLarge) })
                 }
             }
             when (tab) {

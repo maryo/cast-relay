@@ -87,7 +87,7 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
     fun set(key: String, value: Any?) {
         config.set(key, value)
         changes++
-        if (running) RelayService.restartPending.value = true
+        RelayService.settingsChanged(context)
     }
     var devices by remember { mutableStateOf<List<Device>?>(null) }
     LaunchedEffect(Unit) {
@@ -230,7 +230,15 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
     var offset by remember { mutableStateOf(Offset.Zero) }
     val bounds = remember { mutableStateMapOf<String, Rect>() }
     Column {
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 8.dp))
+        // the heading, adding on its right (in line with the switches)
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            FilledTonalButton(onClick = { adding = true }, contentPadding = PaddingValues(start = 12.dp, end = 16.dp)) {
+                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.add_language))
+            }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             order.forEach { code ->
                 key(code) {
@@ -278,12 +286,6 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
                         },
                     )
                 }
-            }
-            // a button, not a chip: it does something
-            FilledTonalButton(onClick = { adding = true }, Modifier.height(44.dp), contentPadding = PaddingValues(start = 12.dp, end = 16.dp)) {
-                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.add_language))
             }
         }
     }
@@ -419,7 +421,7 @@ private fun Networks() {
         cm.registerNetworkCallback(android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
         onDispose { cm.unregisterNetworkCallback(cb) }
     }
-    fun changed() { if (running) RelayService.restartPending.value = true }
+    fun changed() = RelayService.settingsChanged(context)
     // chosen before the Wi-Fi was told (no location yet): the one on now
     // ticked once it is, none being ticked
     LaunchedEffect(chosen, current) {

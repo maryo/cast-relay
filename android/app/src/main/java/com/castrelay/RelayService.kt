@@ -58,6 +58,29 @@ class RelayService : Service() {
 
         /** Settings changed while running: the core takes them when restarted. */
         val restartPending = MutableStateFlow(false)
+
+        /** The settings the core started with (see settingsNow). */
+        private var startedWith: String? = null
+
+        /** The settings as the core and the service read them: the core's
+         * config (its keys sorted, an order changed no change) and the
+         * networks served. */
+        private fun settingsNow(context: Context): String {
+            fun canon(v: Any?): String = when (v) {
+                is org.json.JSONObject -> v.keys().asSequence().sorted().joinToString(",", "{", "}") { "$it:${canon(v.opt(it))}" }
+                is org.json.JSONArray -> (0 until v.length()).joinToString(",", "[", "]") { canon(v.opt(it)) }
+                else -> v.toString()
+            }
+            val f = config(context)
+            val json = if (f.exists()) org.json.JSONObject(f.readText()) else org.json.JSONObject()
+            return canon(json) + AppSettings.networksChosen(context) + AppSettings.networks(context).sorted()
+        }
+
+        /** A setting changed: a restart offered while the core runs with
+         * others than these (changed and changed back: none). */
+        fun settingsChanged(context: Context) {
+            restartPending.value = running.value && startedWith != null && settingsNow(context) != startedWith
+        }
         private val _log = MutableStateFlow("")
         val log: StateFlow<String> get() = _log
 
@@ -181,6 +204,7 @@ class RelayService : Service() {
         started = true
         running.value = true
         restartPending.value = false
+        startedWith = settingsNow(this)
         logFile = File(filesDir, "cast-relay.log").apply { writeText("") }
         val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         multicast = wm.createMulticastLock("cast-relay").apply { setReferenceCounted(false); acquire() }

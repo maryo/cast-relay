@@ -244,14 +244,21 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
             title = { Text(stringResource(R.string.add_language)) },
             text = {
                 Column {
-                    OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.search)) })
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.search)) },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    )
                     val all = remember { languages }
                     val shown = all.filter { it !in codes && fold(languageName(it)).contains(fold(query)) }
                     Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                        shown.forEach { code ->
+                        val likely = listOf(Locale.getDefault().language, "en")
+                        shown.forEachIndexed { i, code ->
                             Text(languageName(code), Modifier.fillMaxWidth().clickable { onChange(codes + code); adding = false }.padding(vertical = 10.dp))
                             // the phone's and English apart from the rest
-                            if (query.isBlank() && code == "en") HorizontalDivider()
+                            if (query.isBlank() && code in likely && shown.getOrNull(i + 1)?.let { it !in likely } == true) HorizontalDivider()
                         }
                     }
                 }

@@ -410,6 +410,16 @@ private fun Networks() {
         onDispose { cm.unregisterNetworkCallback(cb) }
     }
     fun changed() { if (running) RelayService.restartPending.value = true }
+    // chosen before the Wi-Fi was told (no location yet): the one on now
+    // ticked once it is, none being ticked
+    LaunchedEffect(chosen, current) {
+        val now = current
+        if (chosen && names.isEmpty() && now != null) {
+            names = setOf(now)
+            AppSettings.setNetworks(context, names)
+            changed()
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(stringResource(R.string.networks), style = MaterialTheme.typography.bodyLarge)

@@ -82,9 +82,10 @@ fun Screen() {
                     stringResource(if (running) R.string.running else R.string.stopped),
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 if (running) {
-                    OutlinedButton(onClick = { RelayService.stop(context) }, wide) { Text(stringResource(R.string.stop)) }
+                    FilledTonalButton(onClick = { RelayService.stop(context) }, wide) { Text(stringResource(R.string.stop)) }
                 } else {
                     Button(onClick = { settings.save(context); RelayService.start(context) }, wide) { Text(stringResource(R.string.start)) }
                 }
@@ -92,8 +93,8 @@ fun Screen() {
             PermissionStrips(wide)
             if (running && restartPending) {
                 Strip(Modifier.padding(top = 8.dp)) {
-                    Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    OutlinedButton(onClick = { RelayService.restart(context) }, wide) { Text(stringResource(R.string.restart)) }
+                    Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                    FilledTonalButton(onClick = { RelayService.restart(context) }, wide) { Text(stringResource(R.string.restart)) }
                 }
             }
             PrimaryTabRow(selectedTabIndex = tab, Modifier.padding(top = 8.dp)) {

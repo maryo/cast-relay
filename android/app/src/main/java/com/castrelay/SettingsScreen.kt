@@ -267,6 +267,11 @@ private fun Languages(label: String, given: List<String>, onChange: (List<String
                             },
                         selected = moving,
                         onClick = {},
+                        // the label as bright as the rest (not dimmed: it isn't off)
+                        colors = InputChipDefaults.inputChipColors(
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            trailingIconColor = MaterialTheme.colorScheme.onSurface,
+                        ),
                         label = { Text(languageName(code)) },
                         trailingIcon = {
                             Icon(Icons.Default.Close, stringResource(R.string.remove), Modifier.size(18.dp).clickable { onChange(codes - code) })
@@ -436,7 +441,7 @@ private fun Networks() {
             if (!location || !always) {
                 Row(Modifier.padding(start = 36.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.location_needed), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = { ask() }, Modifier.padding(start = 12.dp)) { Text(stringResource(R.string.allow)) }
+                    FilledTonalButton(onClick = { ask() }, Modifier.padding(start = 12.dp)) { Text(stringResource(R.string.allow)) }
                 }
             }
             val rows = (names + listOfNotNull(current)).toSortedSet()

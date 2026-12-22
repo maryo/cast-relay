@@ -92,7 +92,7 @@ fun Screen() {
             val toggle = { if (running) RelayService.stop(context) else { settings.save(context); RelayService.start(context) } }
             Surface(
                 onClick = toggle,
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                shape = topShape,
                 color = if (running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
             ) {
@@ -124,11 +124,15 @@ fun Screen() {
     }
 }
 
+/** The rounding of the switch's bar and the strips under it, alike. */
+val topShape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)
+
 /** A strip at the top: a card, its text and a button on a line. */
 @Composable
 fun Strip(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
-    Card(modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, content = content)
+    Card(modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = topShape) {
+        // as high as the switch's bar, the text where its text is: alike
+        Row(Modifier.heightIn(min = 68.dp).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, content = content)
     }
 }
 

@@ -119,8 +119,10 @@ fun Screen() {
                 0, 1 -> SettingsTab(tab, Modifier.weight(1f))
                 // monospaced, on the screen's background, inset as the settings
                 else -> Box(Modifier.weight(1f).fillMaxWidth()) { SelectionContainer(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true).padding(16.dp)) {
-                    // each line's time in the accent's colour (told from the text)
-                    val dim = MaterialTheme.colorScheme.primary
+                    // each line's time in a console's amber (told from the text),
+                    // darker on a light background
+                    val dim = if (androidx.compose.foundation.isSystemInDarkTheme()) androidx.compose.ui.graphics.Color(0xFFE5C07B)
+                        else androidx.compose.ui.graphics.Color(0xFF986801)
                     val text = remember(log, dim) {
                         androidx.compose.ui.text.buildAnnotatedString {
                             log.lines().forEachIndexed { i, line ->

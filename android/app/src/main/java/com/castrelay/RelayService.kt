@@ -59,6 +59,16 @@ class RelayService : Service() {
         /** Settings changed while running: the core takes them when restarted. */
         val restartPending = MutableStateFlow(false)
 
+        /** The settings screen's defaults (as it shows a setting not
+         * written), canonical as settingsNow has them. */
+        private val UNSET = mapOf(
+            "automatic_subtitles" to "false", "burn_in_subtitles" to "false", "prefer_original_audio" to "true",
+            "volume_control" to "false", "max_height" to "1080", "max_rate_mbps" to "0", "source_height" to "1080",
+            "preferred_audio_languages" to "[]", "preferred_subtitle_languages" to "[]", "audio_codec" to "ac3",
+            "container" to "matroska", "label" to "", "log_level" to "info", "video_codec" to "h264",
+            "video_encoder" to "MediaCodec",
+        )
+
         /** The settings the core started with (see settingsNow). */
         private var startedWith: String? = null
 
@@ -73,6 +83,11 @@ class RelayService : Service() {
             }
             val f = config(context)
             val json = if (f.exists()) org.json.JSONObject(f.readText()) else org.json.JSONObject()
+            // a setting at its default as one not written (set and set back
+            // writes it: no change)
+            for (key in json.keys().asSequence().toList()) {
+                if (canon(json.opt(key)) == UNSET[key]) json.remove(key)
+            }
             return canon(json) + AppSettings.networksChosen(context) + AppSettings.networks(context).sorted()
         }
 

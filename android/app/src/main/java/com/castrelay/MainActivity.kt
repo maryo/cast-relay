@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -117,7 +118,21 @@ fun Screen() {
             when (tab) {
                 0, 1 -> SettingsTab(tab, Modifier.weight(1f))
                 else -> SelectionContainer(Modifier.weight(1f).fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
-                    Text(log, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    // the app's font, small; each line's time dimmed
+                    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+                    val text = remember(log, dim) {
+                        androidx.compose.ui.text.buildAnnotatedString {
+                            log.lines().forEachIndexed { i, line ->
+                                if (i > 0) append("\n")
+                                val time = Regex("""^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d """).find(line)
+                                if (time != null) {
+                                    withStyle(androidx.compose.ui.text.SpanStyle(color = dim)) { append(time.value) }
+                                    append(line.substring(time.value.length))
+                                } else append(line)
+                            }
+                        }
+                    }
+                    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }

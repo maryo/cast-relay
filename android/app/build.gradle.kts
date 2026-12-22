@@ -17,8 +17,14 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
     buildFeatures { compose = true }
-    // the core and FFmpeg run as programs: their files must be on disk
-    packaging { jniLibs { useLegacyPackaging = true } }
+    // the core runs as a program: its file must be on disk
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            // FFmpegKit's and youtubedl-android's alike
+            pickFirsts += "**/libc++_shared.so"
+        }
+    }
 }
 
 dependencies {
@@ -28,7 +34,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.core:core-ktx:1.20.0")
-    // yt-dlp with its Python, and FFmpeg, for Android
+    // yt-dlp with its Python, for Android
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    // FFmpeg (9.1, GPL: x264, x265, MediaCodec) inside the app
+    implementation("com.antonkarpenko:ffmpeg-kit-full-gpl:3.0.0")
 }

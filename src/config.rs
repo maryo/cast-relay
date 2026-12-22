@@ -62,6 +62,11 @@ pub struct Config {
     /// The stream's rate at most, Mbit/s (a weak Wi-Fi); 0: as the video
     /// needs (see stream::rate).
     pub max_rate_mbps: u32,
+    /// The processor's encoder's speed (x264's and x265's preset): empty,
+    /// the default (medium for H.264, fast for HEVC); faster ones (fast,
+    /// veryfast, superfast…) for a slow processor, a phone's say, at a
+    /// slightly worse picture for the same data.
+    pub encoder_preset: String,
     /// Subtitles burnt into the picture; else given to the renderer as a
     /// file (Samsung TVs show one, switched on and off on their remote).
     pub burn_in_subtitles: bool,
@@ -145,6 +150,7 @@ impl Default for Config {
             audio_codec: "ac3".into(),
             video_encoder: "cpu".into(),
             max_rate_mbps: 0,
+            encoder_preset: String::new(),
             burn_in_subtitles: false,
             volume_control: false,
             burn_in_text_size: 0.0,

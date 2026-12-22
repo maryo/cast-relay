@@ -92,9 +92,7 @@ impl Card {
             Vendor::Phone => vec![
                 "-c:v".into(),
                 format!("{codec}_mediacodec"),
-                // through the NDK: FFmpeg run as a program has no Java
-                "-ndk_codec".into(),
-                "1".into(),
+                // through Java: FFmpeg runs inside the app (tools::FfmpegRun)
                 "-bitrate_mode".into(),
                 "vbr".into(),
                 "-b:v".into(),
@@ -161,6 +159,20 @@ pub fn find(ffmpeg: &Path, id: &str) -> Option<Card> {
 /// A moment of a test picture converted on the card (HEVC; Intel's H.264).
 fn works(ffmpeg: &Path, card: &Card) -> bool {
     let hevc = card.vendor != Vendor::Intel;
+    // in the Android app FFmpeg runs inside it (see tools::FfmpegRun)
+    if let Ok(bridge) = std::env::var("CAST_RELAY_FFMPEG_URL") {
+        let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error"].map(String::from).to_vec();
+        args.extend(card.device_args());
+        args.extend(["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-t", "0.5"].map(String::from));
+        args.extend(card.codec_args(hevc, 4_000_000));
+        args.extend(["-pix_fmt", "yuv420p", "-f", "null", "-"].map(String::from));
+        let resp = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .post(&format!("{bridge}/check"))
+            .send_string(&serde_json::to_string(&args).unwrap_or_default());
+        return resp.ok().and_then(|r| r.into_string().ok()).is_some_and(|t| t.trim() == "ok");
+    }
     let mut cmd = std::process::Command::new(ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"])
         .args(card.device_args())

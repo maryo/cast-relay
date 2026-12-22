@@ -13,6 +13,13 @@ data class Settings(val device: String = "", val name: String = "", val ffmpeg: 
         val json = if (file.exists()) JSONObject(file.readText()) else JSONObject()
         json.put("device", device)
         json.put("name", name)
+        // a phone's processor: what plays smoothly (until its own encoder
+        // is used): H.264 sources up to Full HD, x264's quicker preset
+        if (!json.has("source_height")) json.put("source_height", 1080)
+        if (!json.has("encoder_preset")) json.put("encoder_preset", "superfast")
+        if (!json.has("container")) json.put("container", "matroska")
+        // the phone's own encoder (MediaCodec), FFmpeg running inside the app
+        if (json.optString("video_encoder", "cpu") == "cpu") json.put("video_encoder", "MediaCodec")
         if (ffmpeg.isNotEmpty()) json.put("ffmpeg", ffmpeg)
         file.writeText(json.toString(2))
     }

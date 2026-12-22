@@ -199,3 +199,86 @@ pub fn download_ytdlp(progress: &dyn Fn(u64, u64)) -> anyhow::Result<PathBuf> {
     std::fs::rename(&tmp, &dest).with_context(|| format!("cannot write {}", dest.display()))?;
     Ok(dest)
 }
+
+/// Whether this ffmpeg's muxer takes the option (once per ffmpeg, muxer and
+/// option): newer ones have options older ones refuse.
+pub fn ffmpeg_has_option(ffmpeg: &std::path::Path, muxer: &str, option: &str) -> bool {
+    // the Android app's FFmpeg runs inside it: asked through it
+    if let Ok(bridge) = std::env::var("CAST_RELAY_FFMPEG_URL") {
+        let args = serde_json::to_string(&["-hide_banner", "-h", &format!("muxer={muxer}")]).unwrap_or_default();
+        let text = ureq::post(&format!("{bridge}/output")).send_string(&args).ok().and_then(|r| r.into_string().ok()).unwrap_or_default();
+        return text.contains(&format!("-{option} "));
+    }
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<(PathBuf, String, String), bool>>> = OnceLock::new();
+    let key = (ffmpeg.to_path_buf(), muxer.to_string(), option.to_string());
+    if let Some(has) = KNOWN.get_or_init(Default::default).lock().unwrap().get(&key) {
+        return *has;
+    }
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-h", &format!("muxer={muxer}")]).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let has = cmd.output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("-{option} ")));
+    KNOWN.get_or_init(Default::default).lock().unwrap().insert(key, has);
+    has
+}
+
+/// ffmpeg run for its output (stdout; its errors to ours): as a program, or
+/// in the Android app (CAST_RELAY_FFMPEG_URL), where FFmpeg runs inside the
+/// app, as only there it reaches the phone's encoders (MediaCodec needs
+/// Java). Stopped when dropped.
+pub struct FfmpegRun {
+    child: Option<std::process::Child>,
+    out: Box<dyn std::io::Read + Send>,
+}
+
+impl FfmpegRun {
+    pub fn spawn(ffmpeg: &str, args: &[String]) -> std::io::Result<FfmpegRun> {
+        if let Ok(bridge) = std::env::var("CAST_RELAY_FFMPEG_URL") {
+            let body = serde_json::to_string(args).unwrap_or_default();
+            let resp = ureq::AgentBuilder::new()
+                .timeout_connect(std::time::Duration::from_secs(5))
+                .build()
+                .post(&format!("{bridge}/run"))
+                .send_string(&body)
+                .map_err(std::io::Error::other)?;
+            return Ok(FfmpegRun { child: None, out: Box::new(resp.into_reader()) });
+        }
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new(ffmpeg_for(ffmpeg));
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn()?;
+        let out = child.stdout.take().expect("piped");
+        Ok(FfmpegRun { child: Some(child), out: Box::new(out) })
+    }
+}
+
+/// The ffmpeg for config's value (see ffmpeg).
+fn ffmpeg_for(set: &str) -> PathBuf {
+    ffmpeg(set)
+}
+
+impl std::io::Read for FfmpegRun {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.out.read(b)
+    }
+}
+
+impl Drop for FfmpegRun {
+    fn drop(&mut self) {
+        if let Some(c) = self.child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}

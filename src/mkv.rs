@@ -9,7 +9,7 @@
 //! renderer (and subtitles switched off on its remote).
 
 use std::io::{self, Read};
-use std::process::{Child, ChildStdout, Command, Stdio};
+
 use std::sync::Arc;
 
 /// Seconds a cluster.
@@ -201,8 +201,7 @@ pub fn head_of(out: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 
 /// Runs ffmpeg for its header: (EBML header, Tracks).
 pub fn probe(ffmpeg: &str, args: &[String]) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let mut child = Command::new(crate::tools::ffmpeg(ffmpeg)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?;
-    let mut out = child.stdout.take().expect("piped");
+    let mut out = crate::tools::FfmpegRun::spawn(ffmpeg, args)?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 65536];
     let r = loop {
@@ -215,8 +214,6 @@ pub fn probe(ffmpeg: &str, args: &[String]) -> io::Result<(Vec<u8>, Vec<u8>)> {
         }
         buf.extend_from_slice(&chunk[..n]);
     };
-    let _ = child.kill();
-    let _ = child.wait();
     r
 }
 
@@ -232,8 +229,7 @@ struct BlockEl {
 /// Re-clusters ffmpeg's live Matroska from cluster `first` on: clusters of
 /// two seconds starting at the video's key frames, each padded to its slot.
 pub struct ClusterStream {
-    child: Child,
-    out: ChildStdout,
+    out: crate::tools::FfmpegRun,
     layout: Layout,
     buf: Vec<u8>,
     pos: usize,
@@ -251,10 +247,8 @@ pub struct ClusterStream {
 
 impl ClusterStream {
     pub fn start(ffmpeg: &str, args: &[String], layout: Layout, first: u64) -> io::Result<ClusterStream> {
-        let mut child = Command::new(crate::tools::ffmpeg(ffmpeg)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?;
-        let out = child.stdout.take().expect("piped");
+        let out = crate::tools::FfmpegRun::spawn(ffmpeg, args)?;
         Ok(ClusterStream {
-            child,
             out,
             layout,
             buf: Vec::new(),
@@ -450,13 +444,6 @@ impl Read for ClusterStream {
         out[..n].copy_from_slice(&self.ready[self.ready_at..self.ready_at + n]);
         self.ready_at += n;
         Ok(n)
-    }
-}
-
-impl Drop for ClusterStream {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

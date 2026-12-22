@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.IBinder
-import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,7 +49,7 @@ class RelayService : Service() {
     }
 
     private var process: Process? = null
-    private var bridge: YtdlpBridge? = null
+    private var bridge: Bridge? = null
     private var multicast: WifiManager.MulticastLock? = null
     private var wifi: WifiManager.WifiLock? = null
 
@@ -73,7 +72,6 @@ class RelayService : Service() {
         try {
             add("starting: yt-dlp and FFmpeg…")
             YoutubeDL.getInstance().init(applicationContext)
-            FFmpeg.getInstance().init(applicationContext)
             // yt-dlp kept up to date (the one in the app ages; YouTube
             // changes), as on Windows
             try {
@@ -82,29 +80,19 @@ class RelayService : Service() {
             } catch (e: Exception) {
                 add("yt-dlp not updated: ${e.message}")
             }
-            val b = YtdlpBridge().also { it.start() }
+            val b = Bridge(cacheDir).also { it.start() }
             bridge = b
-            val ffmpeg = File(applicationInfo.nativeLibraryDir, "libffmpeg.so")
-            Settings.load(this).copy(ffmpeg = ffmpeg.path).save(this)
-            // the phone's encoder tried (2 s of a test picture), for the log
-            for (codec in listOf("h264", "hevc")) {
-                val t = ProcessBuilder(
-                    ffmpeg.path, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30", "-t", "2",
-                    "-c:v", "${codec}_mediacodec", "-ndk_codec", "1", "-pix_fmt", "nv12", "-b:v", "8000000", "-f", "null", "-",
-                ).redirectErrorStream(true)
-                t.environment()["LD_LIBRARY_PATH"] = ffmpegLibraries()
-                val p = t.start()
-                val out = p.inputStream.bufferedReader().readText().trim()
-                add("encoder ${codec}_mediacodec: ${if (p.waitFor() == 0) "works" else out.lines().take(2).joinToString(" ")}")
-            }
+            add("bridge: ${b.url}")
+            // FFmpeg runs inside the app (see Bridge): the config's name
+            // only says so
+            Settings.load(this).copy(ffmpeg = "ffmpeg").save(this)
             val pb = ProcessBuilder(core(this).path, "--config", config(this).path, "receive")
                 .redirectErrorStream(true)
             pb.environment().apply {
                 put("CAST_RELAY_YTDLP_URL", b.url)
+                put("CAST_RELAY_FFMPEG_URL", b.url)
                 put("TMPDIR", cacheDir.path)
                 put("HOME", filesDir.path)
-                // FFmpeg's libraries, as youtubedl-android unpacks them
-                put("LD_LIBRARY_PATH", ffmpegLibraries())
             }
             val p = pb.start()
             process = p
@@ -116,13 +104,6 @@ class RelayService : Service() {
             running.value = false
             stopSelf()
         }
-    }
-
-    // FFmpeg's libraries and the C++ library it needs (in Python's package)
-    private fun ffmpegLibraries(): String {
-        val packages = File(noBackupFilesDir, "youtubedl-android/packages")
-        return listOf(File(packages, "ffmpeg/usr/lib").path, File(packages, "python/usr/lib").path, applicationInfo.nativeLibraryDir)
-            .joinToString(":")
     }
 
     override fun onDestroy() {

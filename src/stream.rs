@@ -4,7 +4,7 @@
 //! As dms serves its transcodes for such renderers (byteseek.go).
 
 use std::io::{self, Read};
-use std::process::{Child, ChildStdout, Command, Stdio};
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -121,11 +121,15 @@ pub struct Codecs {
     pub gpu: Option<crate::gpu::Card>,
     /// The stream's rate at most, bit/s; 0: no limit.
     pub max_rate: u64,
+    /// The processor's encoder's preset; empty: the default.
+    pub preset: String,
+    /// FFmpeg's Matroska takes -timestamp_scale (newer ones do).
+    pub timestamp_scale: bool,
 }
 
 impl Default for Codecs {
     fn default() -> Self {
-        Codecs { hevc: false, aac: false, gpu: None, max_rate: 0 }
+        Codecs { hevc: false, aac: false, gpu: None, max_rate: 0, preset: String::new(), timestamp_scale: true }
     }
 }
 
@@ -471,6 +475,21 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     if let Some(card) = &item.codecs.gpu {
         args.extend(card.device_args());
     }
+    // a phone's own decoder too (a VP9 1440p60 source took 5 of its cores)
+    let phone = item.codecs.gpu.as_ref().is_some_and(|g| g.vendor == crate::gpu::Vendor::Phone);
+    if phone {
+        let v = c.video.vcodec.as_str();
+        let decoder = match () {
+            _ if v.starts_with("avc") || v == "h264" => Some("h264_mediacodec"),
+            _ if v.starts_with("vp09") || v == "vp9" => Some("vp9_mediacodec"),
+            _ if v.starts_with("av01") => Some("av1_mediacodec"),
+            _ if v.starts_with("hev") || v.starts_with("hvc") => Some("hevc_mediacodec"),
+            _ => None,
+        };
+        if let Some(d) = decoder {
+            args.extend(["-c:v".into(), d.into()]);
+        }
+    }
     input_args(&mut args, &c.video, &item.local_video, "v", start);
     if let Some(a) = &c.audio {
         input_args(&mut args, a, &item.local_audio, "a", start);
@@ -506,7 +525,9 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
     }
     let mut filters = Vec::new();
     if (out_w, out_h) != (c.video.width, c.video.height) && (out_h < c.video.height) {
-        filters.push(format!("scale={out_w}:{out_h}:flags=lanczos"));
+        // a phone: bicubic, quicker (lanczos's sharper edges unseen on a TV)
+        let how = if phone { "bicubic" } else { "lanczos" };
+        filters.push(format!("scale={out_w}:{out_h}:flags={how}"));
     }
     if let Some((file, size)) = item.burn_file(start) {
         filters.push(subtitles_filter(&file, size));
@@ -555,12 +576,13 @@ pub fn ffmpeg_args(item: &Item, start: Duration) -> Vec<String> {
             args.extend([format!("-disposition:s:{i}"), if i == 0 { "default".into() } else { "0".into() }]);
         }
         // key frames on the clusters' times (from the start, which is one);
-        // a time scale of 1 ms (TVs read subtitle times only so); live
-        // Matroska, re-clustered (see mkv)
-        for a in [
-            "-c:s", "srt", "-force_key_frames", "expr:gte(t,n_forced*2)",
-            "-timestamp_scale", "1000000", "-f", "matroska", "pipe:",
-        ] {
+        // a time scale of 1 ms (TVs read subtitle times only so: an option
+        // of newer FFmpegs, 7.1's default); live Matroska, re-clustered
+        // (see mkv)
+        if item.codecs.timestamp_scale {
+            args.extend(["-timestamp_scale".into(), "1000000".into()]);
+        }
+        for a in ["-c:s", "srt", "-force_key_frames", "expr:gte(t,n_forced*2)", "-f", "matroska", "pipe:"] {
             args.push(a.to_string());
         }
         return args;
@@ -583,12 +605,20 @@ fn video_codec_args(c: &Codecs, level: &str, rate: &str) -> Vec<String> {
     let profile = if c.hevc { "main" } else { "high" };
     let mut a: Vec<String> = match &c.gpu {
         Some(card) => card.codec_args(c.hevc, rate.parse().unwrap_or(0)),
-        None if c.hevc => ["-c:v", "libx265", "-preset", "fast", "-tune", "zerolatency", "-crf", "20", "-x265-params", "log-level=error"]
-            .map(String::from)
-            .to_vec(),
-        None => ["-c:v", "libx264", "-preset", "medium", "-tune", "zerolatency", "-crf", "18"].map(String::from).to_vec(),
+        None if c.hevc => {
+            let preset = if c.preset.is_empty() { "fast" } else { c.preset.as_str() };
+            ["-c:v", "libx265", "-preset", preset, "-tune", "zerolatency", "-crf", "20", "-x265-params", "log-level=error"]
+                .map(String::from)
+                .to_vec()
+        }
+        None => {
+            let preset = if c.preset.is_empty() { "medium" } else { c.preset.as_str() };
+            ["-c:v", "libx264", "-preset", preset, "-tune", "zerolatency", "-crf", "18"].map(String::from).to_vec()
+        }
     };
-    a.extend(["-pix_fmt", "yuv420p", "-profile:v", profile, "-level:v", level, "-maxrate", rate, "-bufsize", rate].map(String::from));
+    // a phone's encoder takes NV12, as its decoder gives (nothing converted)
+    let pix = if c.gpu.as_ref().is_some_and(|g| g.vendor == crate::gpu::Vendor::Phone) { "nv12" } else { "yuv420p" };
+    a.extend(["-pix_fmt", pix, "-profile:v", profile, "-level:v", level, "-maxrate", rate, "-bufsize", rate].map(String::from));
     a
 }
 
@@ -620,8 +650,7 @@ pub fn iso639_2(lang: &str) -> Option<&'static str> {
 /// ends short (MPEG-TS null packets, PID 0x1FFF). ffmpeg is killed when it
 /// is dropped (the renderer went away or seeked).
 pub struct RangeReader {
-    child: Child,
-    out: ChildStdout,
+    out: crate::tools::FfmpegRun,
     left: u64,
     ended: bool,
     padded: u64,
@@ -630,14 +659,8 @@ pub struct RangeReader {
 
 impl RangeReader {
     pub fn start(ffmpeg: &str, item: &Item, from: u64, length: u64) -> io::Result<RangeReader> {
-        let mut child = Command::new(crate::tools::ffmpeg(ffmpeg))
-            .args(ffmpeg_args(item, time_at(item.rate, from)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
-        let out = child.stdout.take().expect("piped");
-        Ok(RangeReader { child, out, left: length, ended: false, padded: 0, sent: Arc::default() })
+        let out = crate::tools::FfmpegRun::spawn(ffmpeg, &ffmpeg_args(item, time_at(item.rate, from)))?;
+        Ok(RangeReader { out, left: length, ended: false, padded: 0, sent: Arc::default() })
     }
 }
 
@@ -672,13 +695,6 @@ impl Read for RangeReader {
         self.left -= n as u64;
         *self.sent.lock().unwrap() += n as u64;
         Ok(n)
-    }
-}
-
-impl Drop for RangeReader {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

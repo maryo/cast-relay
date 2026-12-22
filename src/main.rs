@@ -352,8 +352,10 @@ fn main() -> anyhow::Result<()> {
         Command::Receive { settings, name, play, at } => {
             let c = settings.over(load_config(&cli.config)?);
             // without ffmpeg nothing plays: said at once, not when a video
-            // is to
+            // is to (the Android app's runs inside it)
+            let in_app = std::env::var_os("CAST_RELAY_FFMPEG_URL").is_some();
             match std::process::Command::new(crate::tools::ffmpeg(&c.ffmpeg)).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
+                _ if in_app => {}
                 Ok(s) if s.success() => {}
                 Ok(_) => crate::error!("ffmpeg ({}) fails: videos can't be converted, nothing will play", c.ffmpeg),
                 Err(e) => crate::error!("no ffmpeg ({}): {e}; videos can't be converted, nothing will play (set ffmpeg in the config)", c.ffmpeg),

@@ -64,7 +64,14 @@ pub fn item_for(url: &str, c: &crate::config::Config) -> anyhow::Result<Item> {
             }
         },
     };
-    item.set_codecs(crate::stream::Codecs { hevc, aac: c.audio_codec == "aac", gpu, max_rate: u64::from(c.max_rate_mbps) * 1_000_000 });
+    item.set_codecs(crate::stream::Codecs {
+        hevc,
+        aac: c.audio_codec == "aac",
+        gpu,
+        max_rate: u64::from(c.max_rate_mbps) * 1_000_000,
+        preset: c.encoder_preset.trim().to_string(),
+        timestamp_scale: crate::tools::ffmpeg_has_option(&crate::tools::ffmpeg(&c.ffmpeg), "matroska", "timestamp_scale"),
+    });
     crate::info!(
         "converted to {} ({}) and {}",
         if hevc { "HEVC" } else { "H.264" },

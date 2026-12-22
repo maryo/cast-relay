@@ -444,10 +444,10 @@ private fun Networks() {
                 }
             }
             if (current?.let { RelayService.keyOpen(it) } == true) {
-                Text(stringResource(R.string.open_network), Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.open_network), Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodyMedium)
             }
             if (names.isEmpty()) {
-                Text(stringResource(R.string.no_network), Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.no_network), Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
             }
         }
     }

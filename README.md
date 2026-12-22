@@ -96,10 +96,12 @@ The phone can relay itself: Cast Relay's Android app runs the same core,
 with yt-dlp and FFmpeg inside it, and converts with the phone's own
 hardware encoder.
 
+<img src="docs/android.png" alt="The Cast Relay app on Android" width="300">
+
 1. Install `cast-relay.apk` from the release (allow installing apps from
    the browser or file manager when the phone asks).
-2. Open it, allow the **local network** and **notifications**, and
-   **Start**.
+2. Open it, allow **Nearby devices** (the local network) and
+   **notifications**, and turn **Use Cast Relay** on.
 
 It runs in the background, shown by a notification, also with the screen
 locked; started again when the phone is switched on (**Advanced**). Idle
@@ -107,11 +109,16 @@ it only listens for the apps' searches; it keeps the Wi-Fi at full speed
 and the processor awake only while a video plays. A phone's processor
 converts less than a computer's: **Highest quality downloaded** at Full HD
 plays smoothly, more depends on the phone. The settings are those of the
-window below. **Advanced → Networks served → Chosen Wi-Fi networks** keeps
-it to the Wi-Fis ticked (with a password, as on Windows; never on mobile
-data): Android tells an app in the background the Wi-Fi's name only with
-the location permission *Allow all the time*, asked for when chosen.
-Elsewhere it waits, stopped, until back on one.
+window below; a change applies when Cast Relay is restarted (offered at
+the bottom).
+
+**Advanced → Networks served → Chosen Wi-Fi networks** keeps it to the
+Wi-Fis ticked, told as on Windows (one with a password by its name, one
+without by its access point's address; never on mobile data); elsewhere it
+waits, stopped, until back on one. Android tells an app in the background
+the Wi-Fi's name only with the location permission (*Precise*, then *Allow
+all the time*), asked for when chosen, with the reason said first. Cast
+Relay reads the Wi-Fi's name alone.
 
 ## Settings
 

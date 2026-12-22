@@ -97,14 +97,18 @@ fun Screen() {
                 modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
             ) {
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.use_cast_relay), style = MaterialTheme.typography.titleMedium)
-                        if (running && waiting) Text(stringResource(R.string.waiting_for_network), style = MaterialTheme.typography.bodyMedium)
-                    }
+                    Text(stringResource(R.string.use_cast_relay), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     Switch(checked = running, onCheckedChange = { toggle() })
                 }
             }
             PermissionStrips(Modifier.padding(start = 16.dp))
+            // on, but not on a network served: said apart (the switch's bar
+            // keeps its one line)
+            if (running && waiting) {
+                Strip(Modifier.padding(top = 8.dp)) {
+                    Text(stringResource(R.string.waiting_for_wifi), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
             PrimaryTabRow(selectedTabIndex = tab, Modifier.padding(top = 8.dp)) {
                 listOf(R.string.playing, R.string.advanced, R.string.log).forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(stringResource(title), style = MaterialTheme.typography.bodyLarge) })

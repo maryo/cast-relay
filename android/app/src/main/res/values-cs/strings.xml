@@ -66,4 +66,5 @@
     <string name="go_on">Pokračovat</string>
     <string name="local_network_log">Cast Relay nevidí místní síť (televizi, aplikaci YouTube): povolte mu „Zařízení v okolí“.</string>
     <string name="use_cast_relay">Používat Cast Relay</string>
+    <string name="waiting_for_wifi">Čeká na vybranou Wi-Fi.</string>
 </resources>

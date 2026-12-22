@@ -66,4 +66,5 @@
     <string name="go_on">Continue</string>
     <string name="local_network_log">Cast Relay can\'t see the local network (the TV, the YouTube app): allow it “Nearby devices”.</string>
     <string name="use_cast_relay">Use Cast Relay</string>
+    <string name="waiting_for_wifi">Waiting for a chosen Wi-Fi.</string>
 </resources>

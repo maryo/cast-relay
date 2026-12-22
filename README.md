@@ -46,15 +46,19 @@ serve the TV its videos over DLNA, does it. Any DLNA renderer will do.
 
 ## Requirements
 
-- Windows 10 or 11 (the window: the Windows App Runtime, WinUI 3), or
-  Android 8 or newer (64-bit ARM). Linux: the command line only, so far.
-- **FFmpeg** and **yt-dlp**. The window downloads both when they are
-  missing (into the `FFmpeg` and `yt-dlp` folders beside Cast Relay), or
-  they can be put there by hand. Cast Relay keeps yt-dlp up to date itself
-  (daily, and when it fails), as YouTube changes often.
+- A computer with Windows 10 or 11 (the window: the Windows App Runtime,
+  WinUI 3), or a phone with Android 8 or newer (64-bit ARM). Linux: the
+  command line only, so far.
+- **FFmpeg** and **yt-dlp**. The Android app has them inside. On Windows
+  the window downloads both when they are missing (into the `FFmpeg` and
+  `yt-dlp` folders beside Cast Relay), or they can be put there by hand.
+  Cast Relay keeps yt-dlp up to date itself (daily, and when it fails), as
+  YouTube changes often.
 - A TV (or any DLNA renderer) on the same network.
 
 ## Installing
+
+### Windows
 
 1. Put `cast-relay.exe` in a folder of its own that you can write to (say
    `C:\Apps\Cast Relay`; not in your user profile, which the service
@@ -62,41 +66,14 @@ serve the TV its videos over DLNA, does it. Any DLNA renderer will do.
    yt-dlp beside it) and open it.
 2. **Install** the service. Windows asks to run it as an administrator.
 3. Let Cast Relay through the **firewall** when it says it is blocked.
-4. Every TV on the network is offered; **Devices → Chosen devices** keeps
-   to those ticked.
 
-The phone then lists *"&lt;the TV's name&gt; via &lt;the computer's
-name&gt;"* when casting (**Advanced → Name** sets another name than the
-computer's: it tells apart the same TV offered from two computers, or a
-computer and a phone).
+The service runs as Local Service, started with the computer. Its settings
+and log are in `%ProgramData%\cast-relay`; it may write in the `yt-dlp`
+folder beside the program alone (to update yt-dlp). Settings changed are
+saved with **Save**, and apply when the service is restarted (offered
+then).
 
-The service runs as Local Service. Its settings and log are in
-`%ProgramData%\cast-relay`; it may write in the `yt-dlp` folder beside the
-program alone (to update yt-dlp).
-
-### The firewall and networks
-
-Cast Relay is let through the firewall on private networks, and on public
-networks as well when the computer is on one (Windows 11 makes even home
-networks public by default). It is always reachable from the local network
-only, never from the internet.
-
-On a laptop that joins other networks (a café), **Advanced → Networks
-served → Chosen networks** keeps Cast Relay to the networks ticked, say
-at home. A Wi-Fi is told by its name, and only one with a password
-(WPA2, WPA3) can be chosen: the computer joins it only if it knows the
-password too, so a network of the same name set up by someone else can't
-pass for it. A cable's network is told by its router (its MAC address;
-there is no password to go by), and so a Wi-Fi without a password, shown
-so: weaker, as the address is no secret (the Wi-Fi a router runs sends one
-next to it to anyone near), but better than nothing.
-`cast-relay networks` lists them.
-
-## Android
-
-The phone can relay itself: Cast Relay's Android app runs the same core,
-with yt-dlp and FFmpeg inside it, and converts with the phone's own
-hardware encoder.
+### Android
 
 <img src="docs/android.png" alt="The Cast Relay app on Android" width="300">
 
@@ -105,24 +82,52 @@ hardware encoder.
 2. Open it, allow **Nearby devices** (the local network) and
    **notifications**, and turn **Use Cast Relay** on.
 
-It runs in the background, shown by a notification, also with the screen
-locked; started again when the phone is switched on (**Advanced**). Idle
-it only listens for the apps' searches; it keeps the Wi-Fi at full speed
-and the processor awake only while a video plays. A phone's processor
-converts less than a computer's: **Highest quality downloaded** at Full HD
-plays smoothly, more depends on the phone. The settings are those of the
-window below; a change applies when Cast Relay is restarted (offered at
-the bottom).
+The phone relays itself, no computer needed, and converts with its own
+hardware encoder. It runs in the background, shown by a notification,
+also with the screen locked; started again when the phone is switched on
+(**Advanced**). Idle it only listens for the apps' searches; it keeps the
+Wi-Fi at full speed and the processor awake only while a video plays. A
+phone's processor converts less than a computer's: **Highest quality
+downloaded** at Full HD plays smoothly, more depends on the phone.
+Settings are saved at once, and apply when Cast Relay is restarted
+(offered at the bottom).
 
-**Advanced → Networks served → Chosen Wi-Fi networks** keeps it to the
-Wi-Fis ticked, told as on Windows (one with a password by its name, one
-without by its access point's address; never on mobile data); elsewhere it
-waits, stopped, until back on one. Android tells an app in the background
-the Wi-Fi's name only with the location permission (*Precise*, then *Allow
-all the time*), asked for when chosen, with the reason said first. Cast
-Relay reads the Wi-Fi's name alone.
+### Then
+
+Every TV on the network is offered; **Devices → Chosen devices** keeps to
+those ticked. The phone lists *"&lt;the TV's name&gt; via &lt;the computer's
+or phone's name&gt;"* when casting (**Advanced → Name** sets another name:
+it tells apart the same TV offered from two computers, or a computer and
+a phone).
+
+## Networks
+
+Cast Relay is always reachable from the local network only, never from
+the internet. On Windows it is let through the firewall on private
+networks, and on public networks as well when the computer is on one
+(Windows 11 makes even home networks public by default).
+
+On a laptop or a phone that joins other networks (a café), **Advanced →
+Networks served → Chosen networks** keeps Cast Relay to the networks
+ticked, say at home; elsewhere it isn't offered (the phone waits, stopped,
+until back on one, never serving on mobile data). A Wi-Fi with a password
+(WPA2, WPA3) is told by its name: the device joins it only if it knows
+the password too, so a network of the same name set up by someone else
+can't pass for it. A cable's network is told by its router (its MAC
+address; there is no password to go by), and so is a Wi-Fi without a
+password (on a phone by its access point's address), shown so: weaker, as
+the address is no secret (the Wi-Fi a router runs sends one next to it to
+anyone near), but better than nothing. `cast-relay networks` lists them on
+Windows.
+
+Android tells an app in the background the Wi-Fi's name only with the
+location permission (*Precise*, then *Allow all the time*): it is asked
+for when networks are chosen, with the reason said first. Cast Relay reads
+the Wi-Fi's name alone.
 
 ## Settings
+
+The same in the Windows window and the Android app, but where marked.
 
 **Playing**
 
@@ -145,8 +150,8 @@ Relay reads the Wi-Fi's name alone.
 | Setting | |
 | --- | --- |
 | Language | The window's (the app's): as the system is set, Czech, or English. |
-| Port | The port the TV and the phones reach Cast Relay on. |
-| FFmpeg path | Empty: the one in the `FFmpeg` folder, else the one on the PATH. `ffmpeg`: the PATH's alone. |
+| Port | Windows: the port the TV and the phones reach Cast Relay on. |
+| FFmpeg path | Windows. Empty: the one in the `FFmpeg` folder, else the one on the PATH. `ffmpeg`: the PATH's alone. |
 | Log level | Errors only, normal, or detailed. |
 | Picture converted by | The processor, or a graphics card: NVIDIA's or AMD's (several times as fast), Intel's (untried). Offered are the cards converting works on. On Android: the phone's encoder (by default), or its processor. |
 | Data rate to the device | Automatic (as the video needs: Full HD about 6–10 Mbit/s in H.264, less in HEVC), or a limit for a weak Wi-Fi. |

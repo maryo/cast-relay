@@ -75,6 +75,9 @@ private val languages: List<String>
         return first + (named - first.toSet()).sortedWith { a, b -> c.compare(languageName(a), languageName(b)) }
     }
 
+/** Between a heading and its choices, and between the choices. */
+private val groupSpacing = 12.dp
+
 /** One tab of the settings: 0 playing, 1 advanced. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,7 +106,7 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
                 // the devices: all, or those ticked
                 val chosen = config.list("devices")
                 // the heading and its choices together, as the networks'
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(groupSpacing)) {
                 Text(stringResource(R.string.devices), style = MaterialTheme.typography.bodyLarge)
                 Choice(stringResource(R.string.all_devices), chosen == null) { set("devices", null) }
                 Choice(stringResource(R.string.chosen_devices), chosen != null) { if (chosen == null) set("devices", emptyList<String>()) }
@@ -436,7 +439,7 @@ private fun Networks() {
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(groupSpacing)) {
         Text(stringResource(R.string.networks), style = MaterialTheme.typography.bodyLarge)
         Choice(stringResource(R.string.all_networks), !chosen) { chosen = false; AppSettings.setNetworksChosen(context, false); changed() }
         Choice(stringResource(R.string.chosen_networks), chosen) {

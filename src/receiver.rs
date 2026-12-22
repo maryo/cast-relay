@@ -952,6 +952,7 @@ pub fn run_all(config: crate::config::Config, state_dir: PathBuf) -> anyhow::Res
     cache::clean(&cache::root());
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
     let host = label(&config);
+    let started = std::time::Instant::now();
     let mut running: HashMap<String, Running> = HashMap::new();
     let mut port = config.port;
     let first_choice = config.device.clone();
@@ -994,7 +995,14 @@ pub fn run_all(config: crate::config::Config, state_dir: PathBuf) -> anyhow::Res
         if running.is_empty() {
             crate::info!("no device found yet; looking again");
         }
-        wait_to_look(Duration::from_secs(if running.is_empty() { 30 } else { 120 }));
+        // none yet: soon in the first minute (the network may not be up
+        // right after starting), then every 30 s
+        let wait = match running.is_empty() {
+            true if started.elapsed() < Duration::from_secs(60) => 5,
+            true => 30,
+            false => 120,
+        };
+        wait_to_look(Duration::from_secs(wait));
         // looked again at most every 15 s, however often woken
         thread::sleep(Duration::from_secs(15));
     }

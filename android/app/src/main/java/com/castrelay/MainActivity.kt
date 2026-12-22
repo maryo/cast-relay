@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -59,7 +60,17 @@ fun Screen() {
     val log by RelayService.log.collectAsState()
     val settings = remember { Settings.load(context) }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Cast Relay") }) }) { padding ->
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    if (showSettings) {
+        androidx.activity.compose.BackHandler { showSettings = false }
+        SettingsScreen(onBack = { showSettings = false })
+        return
+    }
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Cast Relay") }, actions = {
+            TextButton(onClick = { showSettings = true }) { Text(stringResource(R.string.settings)) }
+        })
+    }) { padding ->
         Column(Modifier.padding(padding).padding(16.dp).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

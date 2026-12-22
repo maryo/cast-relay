@@ -1,0 +1,278 @@
+package com.castrelay
+
+import android.app.LocaleManager
+import android.content.Context
+import android.os.Build
+import android.os.LocaleList
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.Collator
+import java.util.Locale
+
+/**
+ * The core's config.json as the settings screen edits it: each change
+ * saved at once (the core reads it when it starts: restarted to apply).
+ */
+class Config(private val context: Context) {
+    private val file = RelayService.config(context)
+    val json: JSONObject = if (file.exists()) JSONObject(file.readText()) else JSONObject()
+
+    fun string(key: String, default: String = "") = json.optString(key, default)
+    fun int(key: String, default: Int) = json.optInt(key, default)
+    fun bool(key: String, default: Boolean) = json.optBoolean(key, default)
+    fun list(key: String): List<String>? =
+        json.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) } }
+
+    fun set(key: String, value: Any?) {
+        when (value) {
+            null -> json.remove(key)
+            is List<*> -> json.put(key, JSONArray(value))
+            else -> json.put(key, value)
+        }
+        file.writeText(json.toString(2))
+    }
+}
+
+/** The heights offered for the device and the download, as on Windows. */
+private val heights = listOf(720 to "HD (1280 × 720)", 1080 to "Full HD (1920 × 1080)", 1440 to "QHD (2560 × 1440)", 2160 to "4K (3840 × 2160)")
+
+/** A language's name as the phone says it ("cs": "čeština"), capitalised. */
+fun languageName(code: String): String =
+    Locale.forLanguageTag(code).getDisplayLanguage(Locale.getDefault()).replaceFirstChar { it.titlecase(Locale.getDefault()) }
+
+/** The languages to add: ISO 639-1, by their names. */
+private val languages: List<String> by lazy {
+    val c = Collator.getInstance()
+    Locale.getISOLanguages().filter { languageName(it) != it }.sortedWith { a, b -> c.compare(languageName(a), languageName(b)) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val config = remember { Config(context) }
+    // each change shown at once (the JSON isn't observable)
+    var changes by remember { mutableStateOf(0) }
+    val running by RelayService.running.collectAsState()
+    var changed by remember { mutableStateOf(false) }
+    fun set(key: String, value: Any?) {
+        config.set(key, value)
+        changes++
+        changed = true
+    }
+    var devices by remember { mutableStateOf<List<Device>?>(null) }
+    LaunchedEffect(Unit) {
+        devices = withContext(Dispatchers.IO) { findDevices(context) }
+    }
+
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text(stringResource(R.string.settings)) },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
+        )
+    }) { padding ->
+        key(changes) {
+            Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (changed && running) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.restart_to_apply), Modifier.weight(1f))
+                            TextButton(onClick = { RelayService.restart(context); changed = false }) { Text(stringResource(R.string.restart)) }
+                        }
+                    }
+                }
+                Section(stringResource(R.string.playing))
+                // the devices: all, or those ticked
+                val chosen = config.list("devices")
+                Text(stringResource(R.string.devices), style = MaterialTheme.typography.titleSmall)
+                Choice(stringResource(R.string.all_devices), chosen == null) { set("devices", null) }
+                Choice(stringResource(R.string.chosen_devices), chosen != null) { if (chosen == null) set("devices", emptyList<String>()) }
+                if (chosen != null) {
+                    val found = devices
+                    if (found == null) Text(stringResource(R.string.looking), Modifier.padding(start = 48.dp))
+                    val rows = (found.orEmpty().map { it.udn to "${it.name} (${it.address})" } +
+                        chosen.filter { c -> found.orEmpty().none { it.udn.equals(c, true) } }.map { it to "$it (${context.getString(R.string.not_found)})" })
+                    rows.forEach { (udn, label) ->
+                        Row(Modifier.padding(start = 36.dp).fillMaxWidth().clickable {
+                            set("devices", if (chosen.any { it.equals(udn, true) }) chosen.filterNot { it.equals(udn, true) } else chosen + udn)
+                        }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = chosen.any { it.equals(udn, true) }, onCheckedChange = null)
+                            Text(label, Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
+                Pick(stringResource(R.string.device_resolution), heights, config.int("max_height", 1080)) { set("max_height", it) }
+                Pick(stringResource(R.string.highest_quality), heights, config.int("source_height", 1080)) { set("source_height", it) }
+                Switch(stringResource(R.string.original_audio), config.bool("prefer_original_audio", true)) { set("prefer_original_audio", it) }
+                Languages(stringResource(R.string.more_audio), config.list("preferred_audio_languages").orEmpty()) { set("preferred_audio_languages", it) }
+                Languages(stringResource(R.string.subtitles), config.list("preferred_subtitle_languages").orEmpty()) { set("preferred_subtitle_languages", it) }
+                Switch(stringResource(R.string.automatic_subtitles), config.bool("automatic_subtitles", false)) { set("automatic_subtitles", it) }
+                Switch(stringResource(R.string.burn_in), config.bool("burn_in_subtitles", false)) { set("burn_in_subtitles", it) }
+                Pick(stringResource(R.string.format), listOf("matroska" to "Matroska", "mpegts" to "MPEG-TS"), config.string("container", "matroska")) { set("container", it) }
+                Pick(stringResource(R.string.video_codec), listOf("h264" to "H.264", "hevc" to "HEVC (H.265)"), config.string("video_codec", "h264")) { set("video_codec", it) }
+                Pick(stringResource(R.string.audio_codec), listOf("ac3" to "AC-3 (Dolby Digital)", "aac" to "AAC"), config.string("audio_codec", "ac3")) { set("audio_codec", it) }
+                Switch(stringResource(R.string.volume_control), config.bool("volume_control", false)) { set("volume_control", it) }
+
+                Section(stringResource(R.string.advanced))
+                LanguagePick()
+                Pick(
+                    stringResource(R.string.converted_by),
+                    listOf("MediaCodec" to context.getString(R.string.phone_encoder), "cpu" to context.getString(R.string.processor)),
+                    config.string("video_encoder", "MediaCodec"),
+                ) { set("video_encoder", it) }
+                Pick(
+                    stringResource(R.string.data_rate),
+                    listOf(0 to context.getString(R.string.automatic), 25 to "25 Mbit/s", 15 to "15 Mbit/s", 8 to "8 Mbit/s"),
+                    config.int("max_rate_mbps", 0),
+                ) { set("max_rate_mbps", it) }
+                Pick(
+                    stringResource(R.string.log_level),
+                    listOf("error" to context.getString(R.string.log_errors), "info" to context.getString(R.string.log_normal), "debug" to context.getString(R.string.log_detailed)),
+                    config.string("log_level", "info"),
+                ) { set("log_level", it) }
+                var label by remember { mutableStateOf(config.string("label")) }
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it; set("label", it.trim()) },
+                    label = { Text(stringResource(R.string.name)) },
+                    placeholder = { Text(Build.MODEL) },
+                    supportingText = { Text(stringResource(R.string.name_help, label.ifBlank { Build.MODEL })) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+/** The devices the core finds (its `devices`). */
+fun findDevices(context: Context): List<Device> = try {
+    val p = ProcessBuilder(RelayService.core(context).path, "--config", RelayService.config(context).path, "devices")
+        .redirectErrorStream(true)
+        .apply { environment()["TMPDIR"] = context.cacheDir.path; environment()["HOME"] = context.filesDir.path }
+        .start()
+    parseDevices(p.inputStream.bufferedReader().readLines())
+} catch (e: Exception) {
+    emptyList()
+}
+
+@Composable
+private fun Section(title: String) {
+    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
+private fun Choice(text: String, selected: Boolean, onSelect: () -> Unit) {
+    Row(Modifier.fillMaxWidth().selectable(selected = selected, onClick = onSelect), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = null)
+        Text(text, Modifier.padding(start = 8.dp))
+    }
+}
+
+@Composable
+private fun Switch(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f))
+        androidx.compose.material3.Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> Pick(label: String, options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
+        OutlinedTextField(
+            value = options.find { it.first == current }?.second ?: current.toString(),
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
+            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(text = { Text(text) }, onClick = { onPick(value); open = false })
+            }
+        }
+    }
+}
+
+/** Languages in their order, each removable, more added from a list. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Languages(label: String, codes: List<String>, onChange: (List<String>) -> Unit) {
+    var adding by remember { mutableStateOf(false) }
+    Column {
+        Text(label, style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            codes.forEachIndexed { i, code ->
+                InputChip(
+                    selected = false,
+                    onClick = { if (i > 0) onChange(codes.toMutableList().apply { add(i - 1, removeAt(i)) }) },
+                    label = { Text(languageName(code)) },
+                    trailingIcon = {
+                        Icon(Icons.Default.Close, stringResource(R.string.remove), Modifier.size(18.dp).clickable { onChange(codes - code) })
+                    },
+                )
+            }
+            AssistChip(onClick = { adding = true }, label = { Text(stringResource(R.string.add_language)) }, leadingIcon = { Icon(Icons.Default.Add, null) })
+        }
+        if (codes.size > 1) Text(stringResource(R.string.move_hint), style = MaterialTheme.typography.bodySmall)
+    }
+    if (adding) {
+        var query by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { adding = false },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { adding = false }) { Text(stringResource(R.string.cancel)) } },
+            title = { Text(stringResource(R.string.add_language)) },
+            text = {
+                Column {
+                    OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.search)) })
+                    val shown = languages.filter { it !in codes && fold(languageName(it)).contains(fold(query)) }
+                    Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        shown.forEach { code ->
+                            Text(languageName(code), Modifier.fillMaxWidth().clickable { onChange(codes + code); adding = false }.padding(vertical = 10.dp))
+                        }
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** Without diacritics and case: "nem" finds "Němčina". */
+private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}"), "").lowercase()
+
+/** The app's language: as the phone's (Android's per-app language). */
+@Composable
+private fun LanguagePick() {
+    val context = LocalContext.current
+    if (Build.VERSION.SDK_INT < 33) return
+    val manager = context.getSystemService(LocaleManager::class.java)
+    val current = manager.applicationLocales.takeIf { !it.isEmpty }?.get(0)?.language ?: ""
+    Pick(
+        stringResource(R.string.language),
+        listOf("" to context.getString(R.string.as_the_phone), "cs" to "Čeština", "en" to "English"),
+        current,
+    ) { manager.applicationLocales = if (it.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(it) }
+}

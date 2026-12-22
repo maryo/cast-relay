@@ -17,7 +17,11 @@ data class Settings(val ffmpeg: String = "") {
         if (!json.has("encoder_preset")) json.put("encoder_preset", "superfast")
         if (!json.has("container")) json.put("container", "matroska")
         // the phone's own encoder (MediaCodec), FFmpeg running inside the app
-        if (json.optString("video_encoder", "cpu") == "cpu") json.put("video_encoder", "MediaCodec")
+        if (!json.has("video_encoder")) json.put("video_encoder", "MediaCodec")
+        // settings no longer read (a single device and its name: now every
+        // device, named by the core)
+        json.remove("device")
+        json.remove("name")
         if (ffmpeg.isNotEmpty()) json.put("ffmpeg", ffmpeg)
         file.writeText(json.toString(2))
     }

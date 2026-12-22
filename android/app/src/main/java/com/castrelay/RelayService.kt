@@ -34,13 +34,29 @@ class RelayService : Service() {
         fun add(line: String) {
             val lines = (_log.value + line + "\n").lines().takeLast(300)
             _log.value = lines.joinToString("\n")
-            logFile?.appendText(line + "\n")
+            logFile?.let { f ->
+                f.appendText(line + "\n")
+                // rotated at 5 MB, as on Windows (a detailed log runs to tens
+                // of MB a day; the phone runs for weeks): cast-relay.old.log kept
+                if (f.length() > 5 * 1024 * 1024) f.renameTo(File(f.parentFile, "cast-relay.old.log"))
+            }
         }
 
         fun start(context: Context) =
             context.startForegroundService(Intent(context, RelayService::class.java))
 
         fun stop(context: Context) = context.stopService(Intent(context, RelayService::class.java))
+
+        /** Stopped and started again (the core reads its settings when it starts). */
+        fun restart(context: Context) {
+            stop(context)
+            Thread {
+                // the old core gone before the new one binds its ports
+                while (running.value) Thread.sleep(100)
+                Thread.sleep(500)
+                start(context)
+            }.start()
+        }
 
         /** The core's program. */
         fun core(context: Context) = File(context.applicationInfo.nativeLibraryDir, "libcastrelay.so")
@@ -59,7 +75,7 @@ class RelayService : Service() {
         startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         if (process != null) return START_STICKY
         running.value = true
-        logFile = File(filesDir, "log.txt").apply { writeText("") }
+        logFile = File(filesDir, "cast-relay.log").apply { writeText("") }
         val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         multicast = wm.createMulticastLock("cast-relay").apply { setReferenceCounted(false); acquire() }
         @Suppress("DEPRECATION")

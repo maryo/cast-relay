@@ -47,4 +47,6 @@
     <string name="as_the_phone">As the phone is set</string>
     <string name="name">Name</string>
     <string name="start_at_boot">Start when the phone is switched on</string>
+    <string name="licenses">Licences</string>
+    <string name="close">Close</string>
 </resources>

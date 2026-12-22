@@ -44,8 +44,9 @@ case "$target" in
              cp target/docker/aarch64-linux-android/release/cast-relay android/app/src/main/jniLibs/arm64-v8a/libcastrelay.so
              docker build -q -t cast-relay-android build/android >/dev/null
              docker run --rm -v "$PWD/android:/work" -v cast-relay-gradle:/root/.gradle -v cast-relay-android-key:/root/.android \
-                 cast-relay-android gradle --no-daemon -q assembleDebug "$@"
-             echo "android/app/build/outputs/apk/debug/app-debug.apk" ;;
+                 cast-relay-android gradle --no-daemon -q assembleRelease assembleDebug "$@"
+             # (the debug one, signed alike, for adb: its files readable)
+             echo "android/app/build/outputs/apk/release/app-release.apk android/app/build/outputs/apk/debug/app-debug.apk" ;;
     linux)   run cargo build --release "$@"
              echo "target/docker/release/cast-relay" ;;
     test)    run cargo test "$@" ;;

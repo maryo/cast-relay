@@ -160,6 +160,7 @@ fun SettingsTab(page: Int, modifier: Modifier = Modifier) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Licenses()
                 }
             }
         }
@@ -322,4 +323,32 @@ private fun LanguagePick() {
         listOf("" to context.getString(R.string.as_the_phone), "cs" to "Čeština", "en" to "English"),
         current,
     ) { manager.applicationLocales = if (it.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(it) }
+}
+
+/** The version and the licences (the GPL's: shown in the app). */
+@Composable
+private fun Licenses() {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Cast Relay $version", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { open = true }) { Text(stringResource(R.string.licenses)) }
+    }
+    if (open) {
+        val text = remember { context.assets.open("licenses.txt").bufferedReader().readText() }
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.close)) } },
+            title = { Text(stringResource(R.string.licenses)) },
+            text = {
+                Text(
+                    text,
+                    Modifier.verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                )
+            },
+        )
+    }
 }

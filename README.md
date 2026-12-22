@@ -24,8 +24,9 @@ serve the TV its videos over DLNA, does it. Any DLNA renderer will do.
 ## What it does
 
 - **A screen to cast to.** Phones on the network see *"&lt;the TV's
-  name&gt; (Cast Relay)"* in the cast list; playing, pausing and seeking
-  are done from the phone, as with a TV that casts.
+  name&gt; via &lt;the computer's name&gt;"* in the cast list, one for
+  each TV found (or those chosen); playing, pausing and seeking are done
+  from the phone, as with a TV that casts.
 - **Plays on the TV.** The video is fetched with yt-dlp and converted live
   by FFmpeg to H.264 and AC-3, scaled to the TV's resolution, and served to
   the TV over DLNA.
@@ -38,11 +39,13 @@ serve the TV its videos over DLNA, does it. Any DLNA renderer will do.
 - **A Windows service.** It runs in the background, started with the
   computer; the window sets it up and shows its state, its settings and
   its log.
+- **Or an Android app.** The phone itself relays (see
+  [Android](#android)): no computer needed.
 
 ## Requirements
 
-- Windows 10 or 11 (the window: the Windows App Runtime, WinUI 3).
-  Linux: the command line only, so far.
+- Windows 10 or 11 (the window: the Windows App Runtime, WinUI 3), or
+  Android 8 or newer (64-bit ARM). Linux: the command line only, so far.
 - **FFmpeg** and **yt-dlp**. The window downloads both when they are
   missing (into the `FFmpeg` and `yt-dlp` folders beside Cast Relay), or
   they can be put there by hand. Cast Relay keeps yt-dlp up to date itself
@@ -57,9 +60,13 @@ serve the TV its videos over DLNA, does it. Any DLNA renderer will do.
    yt-dlp beside it) and open it.
 2. **Install** the service. Windows asks to run it as an administrator.
 3. Let Cast Relay through the **firewall** when it says it is blocked.
-4. Pick the **device** (the TV) and save.
+4. Every TV on the network is offered; **Devices → Chosen devices** keeps
+   to those ticked.
 
-The phone then lists *"&lt;the TV's name&gt; (Cast Relay)"* when casting.
+The phone then lists *"&lt;the TV's name&gt; via &lt;the computer's
+name&gt;"* when casting (**Advanced → Name** sets another name than the
+computer's: it tells apart the same TV offered from two computers, or a
+computer and a phone).
 
 The service runs as Local Service. Its settings and log are in
 `%ProgramData%\cast-relay`; it may write in the `yt-dlp` folder beside the
@@ -76,14 +83,33 @@ On a laptop that joins other networks (a café), **Advanced → Networks
 served → Chosen networks** keeps Cast Relay to the networks ticked (by
 their router), say at home.
 
+## Android
+
+The phone can relay itself: Cast Relay's Android app runs the same core,
+with yt-dlp and FFmpeg inside it, and converts with the phone's own
+hardware encoder.
+
+1. Install `cast-relay.apk` from the release (allow installing apps from
+   the browser or file manager when the phone asks).
+2. Open it, allow the **local network** and **notifications**, and
+   **Start**.
+
+It runs in the background, shown by a notification, also with the screen
+locked; started again when the phone is switched on (**Advanced**). Idle
+it only listens for the apps' searches; it keeps the Wi-Fi at full speed
+and the processor awake only while a video plays. A phone's processor
+converts less than a computer's: **Highest quality downloaded** at Full HD
+plays smoothly, more depends on the phone. The settings are those of the
+window below, but **Networks served** (a Wi-Fi's name needs the location
+permission on Android): **Devices → Chosen devices** keeps it to your TV.
+
 ## Settings
 
 **Playing**
 
 | Setting | |
 | --- | --- |
-| Device | The TV to play on. |
-| Name in apps | The name the phones show; by default the device's with *(Cast Relay)*. |
+| Devices | All TVs (DLNA renderers) found, also those switched on later, or the ones ticked. |
 | Device resolution | The picture is scaled to fit it (never enlarged). |
 | Highest quality downloaded | The quality fetched from YouTube. |
 | The original audio first | The video's own audio as the first track. |
@@ -99,13 +125,15 @@ their router), say at home.
 
 | Setting | |
 | --- | --- |
-| Language | The window's: as Windows is set, Czech, or English. |
+| Language | The window's (the app's): as the system is set, Czech, or English. |
 | Port | The port the TV and the phones reach Cast Relay on. |
 | FFmpeg path | Empty: the one in the `FFmpeg` folder, else the one on the PATH. `ffmpeg`: the PATH's alone. |
 | Log level | Errors only, normal, or detailed. |
-| Picture converted by | The processor, or a graphics card: NVIDIA's or AMD's (several times as fast), Intel's (untried). Offered are the cards converting works on. |
+| Picture converted by | The processor, or a graphics card: NVIDIA's or AMD's (several times as fast), Intel's (untried). Offered are the cards converting works on. On Android: the phone's encoder (by default), or its processor. |
 | Data rate to the device | Automatic (as the video needs: Full HD about 6–10 Mbit/s in H.264, less in HEVC), or a limit for a weak Wi-Fi. |
 | Networks served | All networks, or the chosen ones alone. |
+| Name | After *via* in the TVs' names in the apps; empty: the computer's (the phone's) name. |
+| Start when the phone is switched on | Android: on by default. |
 
 ## Command line
 
@@ -127,13 +155,19 @@ tells more.
 
 ## Building
 
-In Docker, for Windows (cross-compiled) or Linux:
+In Docker, for Windows (cross-compiled), Linux or Android:
 
 ```
 build/build.sh windows
 build/build.sh linux
+build/build.sh apk
 build/build.sh test
 ```
+
+`apk` builds the core for Android and the app around it (Gradle, the
+Android SDK and NDK in Docker), signed with a key kept in the Docker
+volume `cast-relay-android-key` (made once, with its password beside it,
+in `release.properties`).
 
 ## Licence
 
@@ -143,3 +177,9 @@ language names come from the [Unicode CLDR](https://cldr.unicode.org/)
 (Unicode License v3, `licenses/CLDR.txt`). FFmpeg and yt-dlp are not
 bundled; they are downloaded from their own releases (FFmpeg: BtbN's
 builds, linked from ffmpeg.org) and run as programs of their own.
+
+The Android app bundles FFmpeg ([FFmpegKit](https://github.com/sk3llo/ffmpeg_kit_flutter_android),
+full-gpl) and [youtubedl-android](https://github.com/yausername/youtubedl-android)
+(yt-dlp and Python), both under the GPL 3, so the app as a whole is
+distributed under the GPL 3; its notices are in the app (**Advanced →
+Licences**) and in `android/app/src/main/assets/licenses.txt`.

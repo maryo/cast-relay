@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -12,9 +14,29 @@ android {
         applicationId = "com.castrelay"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         ndk { abiFilters += "arm64-v8a" }
+    }
+    // Cast Relay's own key (build/build.sh keeps it in a Docker volume,
+    // /root/.android/release.properties): debug builds signed alike, each
+    // installed over the other
+    val key = Properties().apply {
+        val f = file("/root/.android/release.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    signingConfigs {
+        if (key.isNotEmpty()) create("castRelay") {
+            storeFile = file(key.getProperty("storeFile"))
+            storePassword = key.getProperty("password")
+            keyAlias = key.getProperty("alias")
+            keyPassword = key.getProperty("password")
+        }
+    }
+    buildTypes {
+        val signing = signingConfigs.findByName("castRelay")
+        getByName("release") { signingConfig = signing }
+        getByName("debug") { if (signing != null) signingConfig = signing }
     }
     buildFeatures { compose = true }
     // the core runs as a program: its file must be on disk

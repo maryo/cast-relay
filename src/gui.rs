@@ -1742,13 +1742,16 @@ impl MainWindow {
                 None => known.push((router.clone(), name.clone(), true)),
             }
         }
+        // Wi-Fis without a password (told by their routers): said so
+        let open: Vec<String> = crate::netid::current().into_iter().filter(|n| n.open_wifi).filter_map(|n| n.router).collect();
         let mut children: Vec<View> = known
             .into_iter()
             .map(|(router, name, current)| -> View {
                 let ticked = list.iter().any(|n| n.router == router);
                 let label = format!(
-                    "{}{}",
+                    "{}{}{}",
                     if name.is_empty() { router.as_str() } else { name.as_str() },
+                    if open.contains(&router) { tr(" (Wi-Fi bez hesla)", " (Wi-Fi without a password)") } else { "" },
                     if current { tr(" (aktuální)", " (this one)") } else { "" }
                 );
                 let (r, n) = (router.clone(), name.clone());
@@ -1758,7 +1761,10 @@ impl MainWindow {
                     .on_is_checked_changed(context.callback(move |v: Option<bool>| {
                         if v.unwrap_or(false) { Msg::AddNetwork(r.clone(), n.clone()) } else { Msg::RemoveNetwork(r.clone()) }
                     }))
-                    .tip(format!("{} {router}", tr("Router", "Router")))
+                    .tip(match router.strip_prefix("wifi:") {
+                        Some(ssid) => format!("{} {ssid}", tr("Wi-Fi s heslem:", "Wi-Fi with a password:")),
+                        None => format!("{} {router}", tr("Router", "Router")),
+                    })
                     .into()
             })
             .collect();

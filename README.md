@@ -84,8 +84,10 @@ served → Chosen networks** keeps Cast Relay to the networks ticked, say
 at home. A Wi-Fi is told by its name, and only one with a password
 (WPA2, WPA3) can be chosen: the computer joins it only if it knows the
 password too, so a network of the same name set up by someone else can't
-pass for it. An open Wi-Fi is never served then. A cable's network is told
-by its router (its MAC address; there is no password to go by).
+pass for it. A cable's network is told by its router (its MAC address;
+there is no password to go by), and so a Wi-Fi without a password, shown
+so: weaker, as the address is no secret (the Wi-Fi a router runs sends one
+next to it to anyone near), but better than nothing.
 `cast-relay networks` lists them.
 
 ## Android

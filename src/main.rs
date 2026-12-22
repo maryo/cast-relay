@@ -342,8 +342,9 @@ fn main() -> anyhow::Result<()> {
         Command::Networks => {
             for n in netid::current() {
                 let addresses: Vec<String> = n.addresses.iter().map(|(a, l)| format!("{a}/{l}")).collect();
-                let told = n.router.as_deref().unwrap_or(if n.gateway.is_some() { "(not told: an open Wi-Fi, or the router unknown)" } else { "(no gateway)" });
-                println!("{}: {} {}", n.interface, addresses.join(" "), told);
+                let told = n.router.as_deref().unwrap_or(if n.gateway.is_some() { "(the router unknown)" } else { "(no gateway)" });
+                let open = if n.open_wifi { " (a Wi-Fi without a password: by its router)" } else { "" };
+                println!("{}: {} {}{open}", n.interface, addresses.join(" "), told);
             }
         }
         Command::Devices => {

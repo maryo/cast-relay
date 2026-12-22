@@ -30,10 +30,12 @@ class RelayService : Service() {
         /** Running, but not on a network served: waiting for one. */
         val waiting = MutableStateFlow(false)
 
-        /** A Wi-Fi's name when it has a password (WPA, WPA2, WPA3: joined
-         * only knowing it too); null: open, WEP, not told (no location
-         * permission), not a Wi-Fi. */
-        fun securedName(c: android.net.NetworkCapabilities): String? {
+        /** What a Wi-Fi is told by: its name when it has a password (WPA,
+         * WPA2, WPA3: joined only knowing it too); without one its name and
+         * its access point's address (BSSID), "name|aa:bb:…": weaker (the
+         * address is sent to anyone near), better than nothing. Null: not
+         * told (no location permission), not a Wi-Fi. */
+        fun networkKey(c: android.net.NetworkCapabilities): String? {
             val w = c.transportInfo as? android.net.wifi.WifiInfo ?: return null
             val name = w.ssid?.removeSurrounding("\"") ?: return null
             if (name.isEmpty() || name == "<unknown ssid>") return null
@@ -44,8 +46,14 @@ class RelayService : Service() {
                 android.net.wifi.WifiInfo.SECURITY_TYPE_OWE,
                 android.net.wifi.WifiInfo.SECURITY_TYPE_UNKNOWN,
             )
-            return if (open) null else name
+            if (!open) return name
+            val bssid = w.bssid?.lowercase()?.takeIf { it != "02:00:00:00:00:00" } ?: return null
+            return "$name|$bssid"
         }
+
+        /** A network key's name; whether it has no password. */
+        fun keyName(key: String) = key.substringBefore('|')
+        fun keyOpen(key: String) = '|' in key
 
         /** Settings changed while running: the core takes them when restarted. */
         val restartPending = MutableStateFlow(false)
@@ -147,7 +155,7 @@ class RelayService : Service() {
         }
         val cb = object : android.net.ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
             override fun onCapabilitiesChanged(n: android.net.Network, c: android.net.NetworkCapabilities) {
-                synchronized(wifis) { wifis[n] = securedName(c); decide() }
+                synchronized(wifis) { wifis[n] = networkKey(c); decide() }
             }
             override fun onLost(n: android.net.Network) {
                 synchronized(wifis) { wifis.remove(n); decide() }

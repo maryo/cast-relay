@@ -4,8 +4,9 @@
 //! password (WPA2, WPA3: the computer joins it only if it knows the
 //! password too, a network of the same name without it can't pass for
 //! it); a cable's by its router (the MAC address of the default gateway,
-//! as dms's netid: nothing better there, no password). An open Wi-Fi is
-//! never told (never allowed). Also the interfaces' addresses, to search
+//! as dms's netid: nothing better there, no password), and so an open
+//! Wi-Fi (weaker: the router's address is no secret, its Wi-Fi sends one
+//! next to it to anyone near; better than nothing). Also the interfaces' addresses, to search
 //! on all of them (not only the default route's, a VPN's).
 
 use std::net::Ipv4Addr;
@@ -24,9 +25,10 @@ pub struct Network {
     pub gateway: Option<Ipv4Addr>,
     /// What the network is told by: "wifi:<name>" for a Wi-Fi with a
     /// password, else the gateway's MAC address, "aa:bb:cc:dd:ee:ff"; None
-    /// when not known, an open Wi-Fi, or no gateway (a VPN's, a virtual
-    /// interface).
+    /// when not known, or no gateway (a VPN's, a virtual interface).
     pub router: Option<String>,
+    /// A Wi-Fi without a password (told by its router alone).
+    pub open_wifi: bool,
 }
 
 impl Network {
@@ -138,13 +140,14 @@ fn ask() -> Vec<Network> {
         });
         // a Wi-Fi: by its name when it has a password; open: not told
         let adapter = unsafe { ad.AdapterName.to_string() }.unwrap_or_default().to_lowercase();
-        let router = match wifi.iter().find(|w| w.0 == adapter) {
+        let found = wifi.iter().find(|w| w.0 == adapter);
+        let open_wifi = matches!(found, Some((_, None)));
+        let router = match found {
             Some((_, Some(ssid))) => Some(format!("wifi:{ssid}")),
-            Some((_, None)) => None,
-            None => router,
+            _ => router,
         };
         let interface = unsafe { ad.FriendlyName.to_string() }.unwrap_or_default();
-        networks.push(Network { index: unsafe { ad.Anonymous1.Anonymous.IfIndex }, interface, addresses, gateway, router });
+        networks.push(Network { index: unsafe { ad.Anonymous1.Anonymous.IfIndex }, interface, addresses, gateway, router, open_wifi });
     }
     networks
 }
@@ -234,7 +237,7 @@ mod tests {
     fn macs_and_subnets() {
         assert_eq!(normal_mac("98-3B-67-A5-C2-A0").as_deref(), Some("98:3b:67:a5:c2:a0"));
         assert_eq!(normal_mac("00:00:00:00:00:00"), None);
-        let n = Network { index: 1, interface: "Ethernet".into(), addresses: vec![("192.168.1.10".parse().unwrap(), 24)], gateway: None, router: None };
+        let n = Network { index: 1, interface: "Ethernet".into(), addresses: vec![("192.168.1.10".parse().unwrap(), 24)], gateway: None, router: None, open_wifi: false };
         assert!(n.has("192.168.1.13".parse().unwrap()));
         assert!(!n.has("192.168.2.13".parse().unwrap()));
     }

@@ -390,7 +390,7 @@ private fun Networks() {
         val cb = object : android.net.ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
             override fun onCapabilitiesChanged(n: android.net.Network, c: android.net.NetworkCapabilities) {
                 onWifi = true
-                current = RelayService.securedName(c)
+                current = RelayService.networkKey(c)
             }
             override fun onLost(n: android.net.Network) { onWifi = false; current = null }
         }
@@ -425,10 +425,13 @@ private fun Networks() {
                     changed()
                 }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = name in names, onCheckedChange = null)
-                    Text(if (name == current) "$name (${context.getString(R.string.connected)})" else name, Modifier.padding(start = 8.dp))
+                    val label = RelayService.keyName(name) +
+                        (if (RelayService.keyOpen(name)) " (${context.getString(R.string.open_wifi)}, ${name.substringAfter('|')})" else "") +
+                        (if (name == current) " (${context.getString(R.string.connected)})" else "")
+                    Text(label, Modifier.padding(start = 8.dp))
                 }
             }
-            if (onWifi && current == null && location) {
+            if (current?.let { RelayService.keyOpen(it) } == true) {
                 Text(stringResource(R.string.open_network), Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall)
             }
             if (names.isEmpty()) {

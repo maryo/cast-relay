@@ -107,6 +107,10 @@ enum Command {
     /// List the devices (TVs) on the network that play what they are sent.
     #[command(alias = "renderers")]
     Devices,
+    /// List the networks this computer is on and what each is told by (as
+    /// allowed_networks has them): a Wi-Fi with a password by its name
+    /// ("wifi:<name>"), a cable by its router's MAC address.
+    Networks,
     /// Play a URL on a device.
     Play {
         /// The device (TV): its IP address, UDN, a part of its name, or its description's URL.
@@ -335,6 +339,13 @@ fn main() -> anyhow::Result<()> {
         }
     };
     match command {
+        Command::Networks => {
+            for n in netid::current() {
+                let addresses: Vec<String> = n.addresses.iter().map(|(a, l)| format!("{a}/{l}")).collect();
+                let told = n.router.as_deref().unwrap_or(if n.gateway.is_some() { "(not told: an open Wi-Fi, or the router unknown)" } else { "(no gateway)" });
+                println!("{}: {} {}", n.interface, addresses.join(" "), told);
+            }
+        }
         Command::Devices => {
             for l in renderer::search(None, Duration::from_secs(3))? {
                 match Renderer::fetch(&agent, &l) {

@@ -1,8 +1,12 @@
-//! The networks this computer is on, told by their routers (the MAC
-//! address of each interface's default gateway), as dms's netid: Cast Relay
-//! serves only on networks allowed (config: allowed_networks), a laptop's
-//! home, not a café's. Also the interfaces' addresses, to search on all of
-//! them (not only the default route's, a VPN's).
+//! The networks this computer is on, told apart for serving only on those
+//! allowed (config: allowed_networks), a laptop's home, not a café's:
+//! a Wi-Fi by its name and security ("wifi:<name>"), only one with a
+//! password (WPA2, WPA3: the computer joins it only if it knows the
+//! password too, a network of the same name without it can't pass for
+//! it); a cable's by its router (the MAC address of the default gateway,
+//! as dms's netid: nothing better there, no password). An open Wi-Fi is
+//! never told (never allowed). Also the interfaces' addresses, to search
+//! on all of them (not only the default route's, a VPN's).
 
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
@@ -18,8 +22,10 @@ pub struct Network {
     pub addresses: Vec<(Ipv4Addr, u8)>,
     /// Its default gateway, if any.
     pub gateway: Option<Ipv4Addr>,
-    /// The gateway's MAC address, "aa:bb:cc:dd:ee:ff"; None when not known
-    /// (or no gateway: a VPN's, a virtual interface).
+    /// What the network is told by: "wifi:<name>" for a Wi-Fi with a
+    /// password, else the gateway's MAC address, "aa:bb:cc:dd:ee:ff"; None
+    /// when not known, an open Wi-Fi, or no gateway (a VPN's, a virtual
+    /// interface).
     pub router: Option<String>,
 }
 
@@ -89,6 +95,7 @@ fn ask() -> Vec<Network> {
         let sin = unsafe { &*(sa as *const SOCKADDR_IN) };
         Some(Ipv4Addr::from(u32::from_be(unsafe { sin.sin_addr.S_un.S_addr })))
     };
+    let wifi = wifi_networks();
     let mut networks = Vec::new();
     let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
     while !a.is_null() {
@@ -129,10 +136,54 @@ fn ask() -> Vec<Network> {
             }
             normal_mac(&mac[..n as usize].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"))
         });
+        // a Wi-Fi: by its name when it has a password; open: not told
+        let adapter = unsafe { ad.AdapterName.to_string() }.unwrap_or_default().to_lowercase();
+        let router = match wifi.iter().find(|w| w.0 == adapter) {
+            Some((_, Some(ssid))) => Some(format!("wifi:{ssid}")),
+            Some((_, None)) => None,
+            None => router,
+        };
         let interface = unsafe { ad.FriendlyName.to_string() }.unwrap_or_default();
         networks.push(Network { index: unsafe { ad.Anonymous1.Anonymous.IfIndex }, interface, addresses, gateway, router });
     }
     networks
+}
+
+/// The Wi-Fi interfaces connected: their GUIDs ("{…}", lower case, as
+/// an adapter's name) and the network's name when it has a password (WPA,
+/// WPA2, WPA3; None: open or WEP).
+#[cfg(windows)]
+fn wifi_networks() -> Vec<(String, Option<String>)> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::NetworkManagement::WiFi::*;
+    let mut out = Vec::new();
+    let mut version = 0u32;
+    let mut h = HANDLE::default();
+    if unsafe { WlanOpenHandle(2, None, &mut version, &mut h) } != 0 {
+        return out; // no WLAN service: no Wi-Fi
+    }
+    let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+    if unsafe { WlanEnumInterfaces(h, None, &mut list) } == 0 && !list.is_null() {
+        let l = unsafe { &*list };
+        let infos = unsafe { std::slice::from_raw_parts(l.InterfaceInfo.as_ptr(), l.dwNumberOfItems as usize) };
+        for i in infos.iter().filter(|i| i.isState == wlan_interface_state_connected) {
+            let mut size = 0u32;
+            let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+            if unsafe { WlanQueryInterface(h, &i.InterfaceGuid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) } != 0 || data.is_null() {
+                continue;
+            }
+            let c = unsafe { &*(data as *const WLAN_CONNECTION_ATTRIBUTES) };
+            let ssid = &c.wlanAssociationAttributes.dot11Ssid;
+            let name = String::from_utf8_lossy(&ssid.ucSSID[..(ssid.uSSIDLength as usize).min(32)]).to_string();
+            let sec = &c.wlanSecurityAttributes;
+            let password = sec.bSecurityEnabled.as_bool() && sec.dot11AuthAlgorithm != DOT11_AUTH_ALGO_80211_OPEN && sec.dot11AuthAlgorithm != DOT11_AUTH_ALGO_80211_SHARED_KEY;
+            out.push((format!("{{{:?}}}", i.InterfaceGuid).to_lowercase(), (password && !name.is_empty()).then_some(name)));
+            unsafe { WlanFreeMemory(data) };
+        }
+        unsafe { WlanFreeMemory(list as *const _) };
+    }
+    unsafe { WlanCloseHandle(h, None) };
+    out
 }
 
 #[cfg(windows)]

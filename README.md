@@ -80,8 +80,13 @@ networks public by default). It is always reachable from the local network
 only, never from the internet.
 
 On a laptop that joins other networks (a café), **Advanced → Networks
-served → Chosen networks** keeps Cast Relay to the networks ticked (by
-their router), say at home.
+served → Chosen networks** keeps Cast Relay to the networks ticked, say
+at home. A Wi-Fi is told by its name, and only one with a password
+(WPA2, WPA3) can be chosen: the computer joins it only if it knows the
+password too, so a network of the same name set up by someone else can't
+pass for it. An open Wi-Fi is never served then. A cable's network is told
+by its router (its MAC address; there is no password to go by).
+`cast-relay networks` lists them.
 
 ## Android
 

@@ -121,7 +121,7 @@ fun Screen() {
                 else -> Box(Modifier.weight(1f).fillMaxWidth()) { SelectionContainer(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true).padding(16.dp)) {
                     // each line's time in a console's amber (told from the text),
                     // darker on a light background
-                    val dim = if (androidx.compose.foundation.isSystemInDarkTheme()) androidx.compose.ui.graphics.Color(0xFFE5C07B)
+                    val dim = if (androidx.compose.foundation.isSystemInDarkTheme()) androidx.compose.ui.graphics.Color(0xFFFFB86C)
                         else androidx.compose.ui.graphics.Color(0xFF986801)
                     val text = remember(log, dim) {
                         androidx.compose.ui.text.buildAnnotatedString {

@@ -62,7 +62,7 @@
     <string name="local_network_needed">Cast Relay can\'t see the local network.</string>
     <string name="notifications_needed">Notifications are off.</string>
     <string name="why_location_title">Why the location</string>
-    <string name="why_location">To serve only on the Wi-Fis chosen, Cast Relay needs to know the name of the Wi-Fi the phone is on. Android counts it as your location (Wi-Fi names tell where you are), so it gives it only with the location permission. As Cast Relay runs in the background, choose “Allow all the time” in the next step.\n\nCast Relay reads the Wi-Fi\'s name alone: it doesn\'t find out where you are, keep anything, or send it anywhere.</string>
+    <string name="why_location">To serve only on the Wi-Fis chosen, Cast Relay needs to know the name of the Wi-Fi the phone is on. Android counts it as your location (Wi-Fi names tell where you are), so it gives it only with the location permission, and as Cast Relay runs in the background, always:\n\n1. Choose “Precise” and “While using the app”.\n2. In the settings that open next, choose “Allow all the time”.\n\nCast Relay reads the Wi-Fi\'s name alone: it doesn\'t find out where you are, keep anything, or send it anywhere.</string>
     <string name="go_on">Continue</string>
     <string name="local_network_log">Cast Relay can\'t see the local network (the TV, the YouTube app): allow it “Nearby devices”.</string>
 </resources>
